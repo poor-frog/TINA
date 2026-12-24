@@ -170,6 +170,8 @@ class Stack:
             self.env["TINA_USE_VIEGEM_DEFAULT"] = "1"
         self.viegem_device = select_viegem_device(bool(values.get("TINA_VIEGEM_TOKEN")),
                                                   values.get("TINA_VIEGEM_DEVICE") or "auto")
+        if self.viegem_device == "mps" and values.get("TINA_VIEGEM_TOKEN") and not values.get("TINA_APPLE_TOKEN"):
+            self.env["TINA_APPLE_TOKEN"] = values["TINA_VIEGEM_TOKEN"]
         self.env.setdefault('TINA_VIEGEM_NAME_BIAS', values.get('TINA_VIEGEM_NAME_BIAS') or '0')
         self.env.setdefault('TINA_VIEGEM_CUSTOM_WEIGHT', values.get('TINA_VIEGEM_CUSTOM_WEIGHT') or '1.0')
         self.env.setdefault('TINA_VIEGEM_CUSTOM_WORDS_FILE', values.get('TINA_VIEGEM_CUSTOM_WORDS_FILE') or '')
@@ -515,7 +517,8 @@ class Stack:
                    TINA_VIEGEM_KEYS_FILE=str(key_file.resolve()), TINA_VIEGEM_TOKEN=token,
                    TINA_VIEGEM_ADMIN_URL=self.endpoint("admin-api", 8001),
                    TINA_VIEGEM_INTERNAL_SECRET=identity.get("INTERNAL_API_SECRET", ""),
-                   TINA_VIEGEM_URL=endpoint, TINA_VIEGEM_HOST=host)
+                   TINA_VIEGEM_URL=endpoint, TINA_VIEGEM_HOST=host,
+                   TINA_VIEGEM_REGISTER_BACKEND="viegem" if container else "apple")
         if action == "register":
             # Probe from Docker before selecting this host endpoint in a fresh registry.
             code = '''import os, json, urllib.request
@@ -568,12 +571,16 @@ with urllib.request.urlopen(req, timeout=20) as response:
     def doctor_readiness(self):
         required = set(self.services)
         paused = set()
-        if self.viegem_device != 'disabled' and self.services['admin-api'].get('environment', {}).get('INTERNAL_API_SECRET'):
+        if (self.viegem_device != 'disabled' or 'viegem-cuda' in self.services) and self.services['admin-api'].get('environment', {}).get('INTERNAL_API_SECRET'):
             from asr_control import Identity, Workers, ControlError
             try:
                 counts = Identity(self).read()['counts']
                 workers = Workers(self)
-                managed = [('viegem', 'viegem')]
+                managed = []
+                if 'viegem' in counts:
+                    managed.append(('viegem', 'viegem'))
+                if 'apple' in counts:
+                    managed.append(('apple', None))
                 if 'viegem-cuda' in self.services or 'nvidia' in counts:
                     managed.append(('nvidia', 'viegem-cuda'))
                 for backend, service in managed:
@@ -583,7 +590,8 @@ with urllib.request.urlopen(req, timeout=20) as response:
                     if type(count) is not int or count < 0:
                         raise StackError('Invalid managed ASR demand metadata')
                     if count == 0:
-                        required.discard(service)
+                        if service:
+                            required.discard(service)
                         paused.add(backend)
                     elif not workers.status(backend).get('ready'):
                         raise StackError(f'ASR backend required by enabled accounts is not ready: {backend}')
@@ -687,7 +695,7 @@ with urllib.request.urlopen(req, timeout=20) as response:
                 self.compose("--profile", "viegem", "start", "viegem", capture=True, check=False)
             raise
         self.native_viegem("register")
-        if self.viegem_device != "disabled" and self.services["admin-api"].get("environment", {}).get("INTERNAL_API_SECRET"):
+        if (self.viegem_device != "disabled" or "viegem-cuda" in self.services) and self.services["admin-api"].get("environment", {}).get("INTERNAL_API_SECRET"):
             from asr_control import install
             install(self)
 

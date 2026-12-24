@@ -179,26 +179,38 @@ def register():
     token()
     url = os.environ["TINA_VIEGEM_ADMIN_URL"].rstrip("/") + "/internal/settings/transcription"
     headers = {"X-Internal-Secret": os.environ["TINA_VIEGEM_INTERNAL_SECRET"], "Content-Type": "application/json"}
+    backend = os.environ.get("TINA_VIEGEM_REGISTER_BACKEND", "viegem")
+    if backend not in ("viegem", "apple"):
+        raise RuntimeError(f"Unsupported VieGem registration backend: {backend}")
+    url_field = "apple_url" if backend == "apple" else "viegem_url"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as response:
             settings = json.load(response)
             current = settings["value"]
         endpoint = os.environ.get("TINA_VIEGEM_URL", "http://host.docker.internal:18005")
-        if current.get("viegem_url") not in (None, "", endpoint, LEGACY_HOST_ENDPOINT):
-            raise RuntimeError("Existing VieGem URL belongs to another endpoint; it was not overwritten.")
-        patch = {"viegem_url": endpoint}
+        if current.get(url_field) not in (None, "", endpoint, LEGACY_HOST_ENDPOINT):
+            raise RuntimeError(f"Existing {url_field} belongs to another endpoint; it was not overwritten.")
+        patch = {url_field: endpoint}
+        migrating_local_mps = (
+            backend == "apple"
+            and current.get("viegem_url") in (endpoint, LEGACY_HOST_ENDPOINT)
+        )
+        if migrating_local_mps:
+            patch["viegem_url"] = ""
+            if current.get("default_backend") in (None, "", "deployment", "viegem"):
+                patch["default_backend"] = "apple"
         migrate_default = os.environ.get("TINA_USE_VIEGEM_DEFAULT") == "1" and (
             current.get("default_backend") in (None, "", "deployment") and not current.get("url"))
         if migrate_default or settings.get("configured") is False or ("configured" not in settings and
-                not {k: v for k, v in current.items() if k != "viegem_token"}):
-            patch["default_backend"] = "viegem"
+                not {k: v for k, v in current.items() if k not in ("viegem_token", "apple_token")}):
+            patch["default_backend"] = backend
         req = urllib.request.Request(url, headers=headers, method="PUT", data=json.dumps(patch).encode())
         with urllib.request.urlopen(req, timeout=10) as response:
             saved = json.load(response)["value"]
         expected_default = patch.get("default_backend")
         if expected_default is None and current.get("default_backend") != "deployment":
             expected_default = current.get("default_backend")
-        if saved.get("viegem_url") != endpoint or (expected_default and saved.get("default_backend") != expected_default):
+        if saved.get(url_field) != endpoint or (expected_default and saved.get("default_backend") != expected_default):
             raise RuntimeError("VieGem registration did not preserve the existing default backend.")
     except (OSError, ValueError, KeyError):
         raise RuntimeError("VieGem could not register with Identity; make all is incomplete.") from None

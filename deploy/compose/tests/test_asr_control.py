@@ -96,8 +96,13 @@ class ControlTests(unittest.TestCase):
              patch.dict("sys.modules", {"native_viegem": SimpleNamespace(LABEL="local.tina.viegem", ROOT=BIN.parents[2])}), \
              patch.object(control, "request_json", return_value={
                 "model": {"asr_model": "5CD-AI/VieGem-ASR", "device": "mps"}}) as probe:
-            result = control.Workers(selected).status("viegem")
+            workers = control.Workers(selected)
+            result = workers.status("apple")
+            cpu_result = workers.status("viegem")
         self.assertTrue(result["ready"])
+        self.assertEqual(result["device"], "mps")
+        self.assertFalse(cpu_result["running"])
+        self.assertEqual(cpu_result["device"], "cpu")
         probe.assert_called_once_with("http://192.168.139.3:18005/status", timeout=1)
 
     def test_orbstack_preserves_owned_loopback_worker_after_context_switch(self):
@@ -115,7 +120,7 @@ class ControlTests(unittest.TestCase):
                                                 (home / "other.env", "192.168.139.3")]:
                     agent.write_bytes(control.plistlib.dumps({"WorkingDirectory": str(root), "EnvironmentVariables": {
                         "TINA_VIEGEM_HOST": "127.0.0.1", "TINA_VIEGEM_ENV_FILE": str(env_file.resolve())}}))
-                    self.assertEqual(control.Workers(selected).endpoint("viegem"), f"http://{expected_host}:18005")
+                    self.assertEqual(control.Workers(selected).endpoint("apple"), f"http://{expected_host}:18005")
 
     def test_kiri_native_mps_controller_probes_loopback(self):
         selected = SimpleNamespace(services={"admin-api": {"environment": {}}},
@@ -123,9 +128,28 @@ class ControlTests(unittest.TestCase):
             native_viegem_access=lambda: ("127.0.0.1", "http://host.docker.internal:18005"))
         with patch.object(control, "request_json", return_value={
                 "model": {"asr_model": "5CD-AI/VieGem-ASR", "device": "mps"}}) as probe:
-            result = control.Workers(selected).status("viegem")
+            result = control.Workers(selected).status("apple")
         self.assertTrue(result["ready"])
         probe.assert_called_once_with("http://127.0.0.1:18005/status", timeout=1)
+
+    def test_native_mps_apple_drain_uses_viegem_hmac_scope_and_token_fallback(self):
+        import hmac
+        selected = SimpleNamespace(
+            services={"admin-api": {"environment": {"INTERNAL_API_SECRET": "internal", "TINA_VIEGEM_TOKEN": "mps-token"}}},
+            context="kiri",
+            viegem_device="mps",
+            native_viegem_access=lambda: ("127.0.0.1", "http://host.docker.internal:18005"),
+        )
+        workers = control.Workers(selected)
+        self.assertEqual(workers.credential("apple"), "mps-token")
+        expected_key = hmac.new(b"internal", b"tina-asr-drain:v1:viegem", "sha256").hexdigest()
+        with patch.object(control, "request_json", return_value={"ok": True}) as post:
+            self.assertTrue(workers.drain("apple", True))
+        post.assert_called_once_with(
+            "http://127.0.0.1:18005/internal/drain",
+            {"X-ASR-Control-Key": expected_key},
+            {"draining": True},
+        )
 
     def test_pause_keeps_worker_required_by_another_account(self):
         self.controller.select("1", "viegem", False, 0)
@@ -266,3 +290,47 @@ class ControlTests(unittest.TestCase):
             ready = control.Workers(selected_remote).status("nvidia")
             self.assertTrue(ready["running"])
             self.assertTrue(ready["ready"])
+
+    def test_ssrf_url_validation_pinned_dns_and_redirect_blocking(self):
+        for bad in (
+            "http://169.254.169.254/latest/meta-data",
+            "http://169.254.170.2/v2/credentials",
+            "http://[fd00:ec2::254]/latest/meta-data",
+            "http://[::ffff:169.254.169.254]/latest",
+            "http://metadata.google.internal./computeMetadata/v1",
+            "http://2852039166/",
+            "http://0xa9fea9fe/",
+            "http://169.254.43518/",
+            "http://0251.0376.0251.0376/",
+            "file:///etc/passwd",
+            "http://user:pass@gpu.example.test:8083",
+            "http://gpu.example.test:notaport",
+        ):
+            with self.assertRaises(control.ControlError, msg=bad):
+                control.validate_asr_url(bad, allow_loopback=True)
+
+        for loopback_bad in ("http://127.0.0.1:8001", "http://[::1]:8001", "http://localhost:8001", "http://admin-api:8001"):
+            with self.assertRaises(control.ControlError, msg=loopback_bad):
+                control.validate_asr_url(loopback_bad, allow_loopback=False, blocked_hosts={"admin-api"})
+
+        # DNS resolving to IMDS IPv4 or IPv6 must fail closed inside _resolve_pinned.
+        for bad_ip in ("169.254.169.254", "fd00:ec2::254"):
+            with patch.object(control.socket, "getaddrinfo", return_value=[(2, 1, 6, "", (bad_ip, 80))]):
+                with self.assertRaises(control.ControlError, msg=bad_ip):
+                    control._resolve_pinned("rebind.example.test", 80, allow_loopback=True)
+
+        # Redirect responses must be rejected by request_json() (not followed).
+        from http.server import BaseHTTPRequestHandler
+        class _RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", "http://169.254.169.254/latest/meta-data")
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()
+        self.addCleanup(srv.server_close); self.addCleanup(srv.shutdown)
+        with self.assertRaises(control.ControlError) as ctx:
+            control.request_json(f"http://127.0.0.1:{srv.server_port}/status", timeout=3)
+        self.assertEqual(ctx.exception.status, 503)

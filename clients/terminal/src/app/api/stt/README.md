@@ -2,7 +2,7 @@
 
 `POST /api/stt[?prompt=…]` with an `audio/wav` body (16 kHz mono PCM from
 `ui-kit/micDictation`). Forwards to the signed-in user's selected transcription
-backend (FunASR Qwen3-ASR-0.6B, Apple MLX, NVIDIA CUDA, or custom); the deployment endpoint is the
+backend (FunASR Qwen3-ASR-0.6B, Apple VieGem MPS, NVIDIA CUDA, or custom); the deployment endpoint is the
 fallback. All endpoints use the OpenAI-compatible contract in
 `@tina/transcribe-whisper`; the bearer token stays server-side. Returns
 `{ text, words }` — word timestamps drive the client's LocalAgreement

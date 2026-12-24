@@ -145,6 +145,42 @@ class NativeViegemTests(unittest.TestCase):
             native.register()
         self.assertEqual(json.loads(calls[-1].data), {"viegem_url": "http://192.168.139.3:18005"})
 
+    def test_apple_registration_migrates_local_mps_slot_without_touching_foreign_viegem(self):
+        calls = []
+        current = {"viegem_url": "http://192.168.139.3:18005", "default_backend": "viegem"}
+        def urlopen(request, **kwargs):
+            calls.append(request)
+            value = {**current, "apple_token": "runtime-only-secret"}
+            if request.data:
+                body = json.loads(request.data)
+                for k, v in body.items():
+                    if v == "":
+                        value.pop(k, None)
+                    else:
+                        value[k] = v
+            return io.BytesIO(json.dumps({"value": value, "configured": True}).encode())
+        with patch.dict(os.environ, {"TINA_VIEGEM_ADMIN_URL": "http://identity",
+                                    "TINA_VIEGEM_INTERNAL_SECRET": "fixture-secret",
+                                    "TINA_VIEGEM_URL": "http://192.168.139.3:18005",
+                                    "TINA_VIEGEM_REGISTER_BACKEND": "apple"}), \
+             patch.object(native, "token"), patch.object(native.urllib.request, "urlopen", urlopen):
+            native.register()
+        self.assertEqual(json.loads(calls[-1].data), {
+            "apple_url": "http://192.168.139.3:18005",
+            "viegem_url": "",
+            "default_backend": "apple",
+        })
+
+        calls.clear()
+        current = {"viegem_url": "http://cpu-host.example.test:18005", "default_backend": "viegem"}
+        with patch.dict(os.environ, {"TINA_VIEGEM_ADMIN_URL": "http://identity",
+                                    "TINA_VIEGEM_INTERNAL_SECRET": "fixture-secret",
+                                    "TINA_VIEGEM_URL": "http://192.168.139.3:18005",
+                                    "TINA_VIEGEM_REGISTER_BACKEND": "apple"}), \
+             patch.object(native, "token"), patch.object(native.urllib.request, "urlopen", urlopen):
+            native.register()
+        self.assertEqual(json.loads(calls[-1].data), {"apple_url": "http://192.168.139.3:18005"})
+
     def test_container_migration_only_removes_owned_native_job(self):
         with tempfile.TemporaryDirectory() as d, patch.object(native.Path, "home", return_value=Path(d)), \
              patch.dict(os.environ, {"TINA_VIEGEM_ENV_FILE": "/fixture/.env"}), patch.object(native, "command") as command:

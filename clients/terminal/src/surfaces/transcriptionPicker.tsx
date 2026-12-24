@@ -32,8 +32,8 @@ export function TranscriptionPicker({ runtime, available, busy, target, error, u
       focusAfterUpdate.current = null;
     }
   }, [updating]);
-  const shared = MODELS.some(({ id }) => runtime?.workers[id].running
-    && runtime.counts[id] > (selected === id && enabled ? 1 : 0));
+  const shared = MODELS.some(({ id }) => runtime?.workers[id]?.running
+    && (runtime.counts[id] ?? 0) > (selected === id && enabled ? 1 : 0));
   useEffect(() => { setResult(null); setTestError(""); }, [selected, enabled]);
   const test = async () => {
     setTesting(true); setResult(null); setTestError("");

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Account-scoped ASR resource demand; owns only this deployment's VieGem worker."""
+import http.client
+import ipaddress
 import json
 import hashlib
 import hmac
@@ -9,6 +11,7 @@ from pathlib import Path
 import platform
 import plistlib
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -22,6 +25,161 @@ BACKENDS = ("viegem",)
 ALL_BACKENDS = ("viegem", "nvidia", "apple")
 SERVICE_NAMES = {"viegem": "viegem", "nvidia": "viegem-cuda"}
 MODEL = "5CD-AI/VieGem-ASR"
+_AWS_IPV6_IMDS = ipaddress.ip_network("fd00:ec2::254/128")
+_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata", "instance-data"})
+_MAX_JSON_BYTES = 1024 * 1024
+
+
+def _is_numeric_host(host):
+    parts = host.split(".")
+    if not parts:
+        return False
+    for part in parts:
+        if not part:
+            return False
+        p = part.lower()
+        if p.isdigit():
+            continue
+        if p.startswith("0x") and len(p) > 2 and all(c in "0123456789abcdef" for c in p[2:]):
+            continue
+        return False
+    return True
+
+
+def _validate_ip(addr, *, allow_loopback=True):
+    ip = ipaddress.ip_address(addr)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip in _AWS_IPV6_IMDS:
+        raise ControlError(422, "ASR worker URL may not target metadata or reserved addresses")
+    if not allow_loopback and ip.is_loopback:
+        raise ControlError(422, "ASR worker URL may not target loopback addresses")
+    return ip
+
+
+def validate_asr_url(raw, *, allow_loopback=True, blocked_hosts=()):
+    url = (raw or "").strip().rstrip("/")
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ControlError(422, "ASR worker URL must use http or https")
+    if parts.username is not None or parts.password is not None:
+        raise ControlError(422, "ASR worker URL must not embed credentials")
+    try:
+        _ = parts.port
+    except ValueError:
+        raise ControlError(422, "ASR worker URL has an invalid port") from None
+    host = parts.hostname.strip().lower().rstrip(".")
+    if not host or host in _METADATA_HOSTS or host in blocked_hosts:
+        raise ControlError(422, "ASR worker URL targets a blocked host")
+    if not allow_loopback and (host == "localhost" or host.endswith(".localhost")):
+        raise ControlError(422, "ASR worker URL may not target localhost")
+    try:
+        _validate_ip(host, allow_loopback=allow_loopback)
+    except ValueError:
+        if _is_numeric_host(host):
+            raise ControlError(422, "ASR worker URL must use a canonical IP address or hostname") from None
+    return url
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ControlError(503, "ASR endpoint must not redirect")
+
+
+def _resolve_pinned(host, port, *, allow_loopback=True):
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not infos:
+        raise OSError("No addresses resolved for ASR host")
+    validated = []
+    for family, socktype, proto, _, sockaddr in infos:
+        _validate_ip(sockaddr[0], allow_loopback=allow_loopback)
+        validated.append((family, socktype, proto, sockaddr))
+    return validated
+
+
+def _connect_pinned(host, port, timeout, *, allow_loopback=True, source_address=None):
+    last_err = None
+    for family, socktype, proto, sockaddr in _resolve_pinned(host, port, allow_loopback=allow_loopback):
+        sock = None
+        try:
+            sock = socket.socket(family, socktype, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as err:
+            last_err = err
+            if sock is not None:
+                sock.close()
+    raise last_err or OSError("Failed to connect to ASR host")
+
+
+def _make_pinned_http_conn(allow_loopback):
+    class _PinnedHTTPConnection(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = _connect_pinned(
+                self.host, self.port, self.timeout,
+                allow_loopback=allow_loopback, source_address=self.source_address,
+            )
+            if self._tunnel_host:
+                self._tunnel()
+    return _PinnedHTTPConnection
+
+
+def _make_pinned_https_conn(allow_loopback):
+    class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+        def connect(self):
+            raw_sock = _connect_pinned(
+                self.host, self.port, self.timeout,
+                allow_loopback=allow_loopback, source_address=self.source_address,
+            )
+            if self._tunnel_host:
+                self.sock = raw_sock
+                self._tunnel()
+                server_hostname = self._tunnel_host
+            else:
+                server_hostname = self.host
+            self.sock = self._context.wrap_socket(raw_sock, server_hostname=server_hostname)
+    return _PinnedHTTPSConnection
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, allow_loopback=True):
+        super().__init__()
+        self._conn_cls = _make_pinned_http_conn(allow_loopback)
+
+    def http_open(self, req):
+        return self.do_open(self._conn_cls, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, allow_loopback=True):
+        super().__init__(context=ssl.create_default_context())
+        self._conn_cls = _make_pinned_https_conn(allow_loopback)
+
+    def https_open(self, req):
+        return self.do_open(self._conn_cls, req)
+
+
+def _asr_opener(*, allow_loopback=True):
+    opener = urllib.request.OpenerDirector()
+    for h in (
+        urllib.request.UnknownHandler(),
+        _PinnedHTTPHandler(allow_loopback=allow_loopback),
+        _PinnedHTTPSHandler(allow_loopback=allow_loopback),
+        urllib.request.HTTPErrorProcessor(),
+        _NoRedirect(),
+        urllib.request.HTTPDefaultErrorHandler(),
+    ):
+        opener.add_handler(h)
+    return opener
+
+
+def open_asr_request(req, *, timeout=8, allow_loopback=True, blocked_hosts=()):
+    validate_asr_url(req.full_url, allow_loopback=allow_loopback, blocked_hosts=blocked_hosts)
+    return _asr_opener(allow_loopback=allow_loopback).open(req, timeout=timeout)
 
 
 def _host_url(raw):
@@ -29,20 +187,27 @@ def _host_url(raw):
     if not url:
         return ""
     parts = urlsplit(url)
-    if parts.hostname != "host.docker.internal":
-        return url
-    host = "127.0.0.1"
-    port = f":{parts.port}" if parts.port is not None else ""
-    netloc = f"{host}{port}"
-    return parts._replace(netloc=netloc).geturl()
+    try:
+        port_num = parts.port
+    except ValueError:
+        raise ControlError(422, "ASR worker URL has an invalid port") from None
+    if parts.hostname == "host.docker.internal":
+        port = f":{port_num}" if port_num is not None else ""
+        url = parts._replace(netloc=f"127.0.0.1{port}").geturl()
+    return validate_asr_url(url, allow_loopback=True)
 
 
-def request_json(url, headers=None, payload=None, method=None, timeout=8):
+def request_json(url, headers=None, payload=None, method=None, timeout=8, *, allow_loopback=True, blocked_hosts=()):
     req = urllib.request.Request(url, headers={"Content-Type": "application/json", **(headers or {})},
                                  data=None if payload is None else json.dumps(payload).encode(), method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            return json.load(response)
+        with open_asr_request(req, timeout=timeout, allow_loopback=allow_loopback, blocked_hosts=blocked_hosts) as response:
+            raw = response.read(_MAX_JSON_BYTES + 1)
+            if len(raw) > _MAX_JSON_BYTES:
+                raise ControlError(503, "ASR service returned an oversized response")
+            return json.loads(raw)
+    except ControlError:
+        raise
     except urllib.error.HTTPError as error:
         status = error.code if error.code in (401, 403, 404, 409, 422) else 503
         raise ControlError(status, "ASR configuration changed or is unavailable; refresh and retry") from None
@@ -66,6 +231,9 @@ class Workers:
         self.selected = selected
         self.identity_env = selected.services["admin-api"]["environment"]
 
+    def _is_native_mps(self, backend):
+        return backend == "apple" and self.selected.viegem_device == "mps"
+
     def _service_name(self, backend):
         return SERVICE_NAMES.get(backend)
 
@@ -74,9 +242,11 @@ class Workers:
         return bool(service and service in self.selected.services)
 
     def _remote_settings(self):
-        admin_url = self.selected.endpoint("admin-api", 8001)
         secret = self.identity_env.get("INTERNAL_API_SECRET", "")
-        if not admin_url or not secret:
+        if not secret:
+            return {}
+        admin_url = self.selected.endpoint("admin-api", 8001)
+        if not admin_url:
             return {}
         try:
             body = request_json(
@@ -90,7 +260,7 @@ class Workers:
         return value if isinstance(value, dict) else {}
 
     def endpoint(self, backend):
-        if backend == "viegem" and self.selected.viegem_device == "mps":
+        if self._is_native_mps(backend):
             host, _ = self.selected.native_viegem_access()
             if self.selected.context == "orbstack" and self._owns_loopback_viegem():
                 host = "127.0.0.1"
@@ -98,7 +268,7 @@ class Workers:
         service = self._service_name(backend)
         if service and service in self.selected.services:
             return self.selected.endpoint(service, 8000)
-        if backend in ("nvidia", "apple"):
+        if backend in ("nvidia", "apple", "viegem"):
             env_url = self.identity_env.get(f"TINA_{backend.upper()}_URL", "")
             if env_url:
                 return _host_url(env_url)
@@ -124,24 +294,35 @@ class Workers:
                 return self.identity_env.get("TINA_NVIDIA_TOKEN") or self.identity_env.get("TINA_VIEGEM_TOKEN", "")
             return self.identity_env.get("TINA_NVIDIA_TOKEN") or str(self._remote_settings().get("nvidia_token") or "")
         if backend == "apple":
+            if self._is_native_mps(backend):
+                return self.identity_env.get("TINA_APPLE_TOKEN") or self.identity_env.get("TINA_VIEGEM_TOKEN", "")
             return self.identity_env.get("TINA_APPLE_TOKEN") or str(self._remote_settings().get("apple_token") or "")
-        return self.identity_env.get("TINA_VIEGEM_TOKEN", "")
+        if self._has_local_service("viegem"):
+            return self.identity_env.get("TINA_VIEGEM_TOKEN", "")
+        return self.identity_env.get("TINA_VIEGEM_TOKEN") or str(self._remote_settings().get("viegem_token") or "")
 
     def _default_device(self, backend):
         if backend == "nvidia":
             return "cuda"
         if backend == "apple":
             return "mps"
+        if self.selected.viegem_device == "mps":
+            return "cpu"
         return self.selected.viegem_device
 
     def status(self, backend):
         local = self._has_local_service(backend)
-        native_mps = backend == "viegem" and self.selected.viegem_device == "mps"
+        native_mps = self._is_native_mps(backend)
+        if not (local or native_mps) and backend == "viegem" and self.selected.viegem_device == "disabled":
+            return {"running": False, "ready": False, "device": self._default_device(backend)}
         url = ""
-        if local or native_mps:
-            url = self.endpoint(backend)
-        elif backend in ("nvidia", "apple"):
-            url = self.endpoint(backend)
+        try:
+            if local or native_mps:
+                url = self.endpoint(backend)
+            elif backend in ("nvidia", "apple", "viegem"):
+                url = self.endpoint(backend)
+        except ControlError:
+            return {"running": False, "ready": False, "device": self._default_device(backend)}
         if not url:
             return {"running": False, "ready": False, "device": self._default_device(backend)}
         unexpected_worker = False
@@ -149,7 +330,7 @@ class Workers:
             info = request_json(url + "/status", timeout=1)
             model = info.get("model") if isinstance(info, dict) else None
             if isinstance(model, dict) and model.get("asr_model"):
-                if (local or native_mps) and model["asr_model"] != MODEL:
+                if (local or native_mps or backend == "apple") and model["asr_model"] != MODEL:
                     unexpected_worker = True
                 else:
                     recent = info.get("recent") if isinstance(info.get("recent"), list) else []
@@ -172,14 +353,14 @@ class Workers:
             pass
         if unexpected_worker:
             raise ControlError(503, "Unexpected worker on ASR port")
-        if not (local or native_mps) and backend in ("nvidia", "apple"):
+        if not (local or native_mps) and backend in ("nvidia", "apple", "viegem"):
             try:
                 health = request_json(url + "/health", timeout=1)
                 if isinstance(health, dict) and health.get("status") == "ok":
                     return {
                         "running": True,
                         "ready": True,
-                        "device": self._default_device(backend),
+                        "device": health.get("device") or self._default_device(backend),
                         "draining": False,
                         "idle_seconds": 0,
                     }
@@ -203,7 +384,7 @@ class Workers:
     def start(self, backend):
         from stack import ROOT
         local = self._has_local_service(backend)
-        native_mps = backend == "viegem" and self.selected.viegem_device == "mps"
+        native_mps = self._is_native_mps(backend)
         if not self.status(backend)["running"]:
             if native_mps:
                 self.selected.native_viegem("start")
@@ -212,27 +393,26 @@ class Workers:
                 self.owned_container(backend)
                 self.selected.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", service, capture=True)
         deadline = time.monotonic() + (125 if (local or native_mps) else 15)
-        no_redirect = type(
-            "_NoRedirect",
-            (urllib.request.HTTPRedirectHandler,),
-            {"redirect_request": lambda self, req, fp, code, msg, headers, newurl: None},
-        )
-        opener = urllib.request.build_opener(no_redirect())
         while time.monotonic() < deadline:
             if self.status(backend)["running"]:
                 if local or native_mps:
                     self.drain(backend, False)
                 entry = importlib.util.spec_from_file_location("asr_probe", ROOT / "deploy/contracts/config.v1/preflight.py")
                 module = importlib.util.module_from_spec(entry); entry.loader.exec_module(module)
-                probe_model = MODEL if (local or native_mps) else "whisper-1"
+                probe_model = MODEL if (local or native_mps or backend in ("apple", "viegem")) else "whisper-1"
                 kind, body = module.audio_probe_body(probe_model)
                 req = urllib.request.Request(self.endpoint(backend) + "/v1/audio/transcriptions", data=body,
                     headers={"Content-Type": kind, "Authorization": "Bearer " + self.credential(backend)})
                 try:
-                    with opener.open(req, timeout=20) as response:
-                        reply = json.load(response)
+                    with open_asr_request(req, timeout=20, allow_loopback=True) as response:
+                        raw = response.read(_MAX_JSON_BYTES + 1)
+                        if len(raw) > _MAX_JSON_BYTES:
+                            raise ValueError("oversized")
+                        reply = json.loads(raw)
                         if response.status == 200 and isinstance(reply, dict) and isinstance(reply.get("text"), str):
                             return
+                except ControlError:
+                    raise ControlError(503, "ASR audio probe failed; your previous selection was preserved") from None
                 except urllib.error.HTTPError as err:
                     if err.code in (301, 302, 303, 307, 308, 401, 403):
                         raise ControlError(503, "ASR audio probe failed; your previous selection was preserved") from None
@@ -242,10 +422,13 @@ class Workers:
         raise ControlError(503, "ASR did not become ready; your previous selection was preserved")
 
     def drain(self, backend, enabled):
-        if not (self._has_local_service(backend) or (backend == "viegem" and self.selected.viegem_device == "mps")):
+        native_mps = self._is_native_mps(backend)
+        if not (self._has_local_service(backend) or native_mps):
             return False
         secret = self.identity_env["INTERNAL_API_SECRET"]
-        key = hmac.new(secret.encode(), f"tina-asr-drain:v1:{backend}".encode(), "sha256").hexdigest()
+        # Native macOS LaunchAgent (deploy/transcription/viegem/start.sh) derives its drain key from "viegem".
+        drain_scope = "viegem" if native_mps else backend
+        key = hmac.new(secret.encode(), f"tina-asr-drain:v1:{drain_scope}".encode(), "sha256").hexdigest()
         try:
             request_json(self.endpoint(backend) + "/internal/drain", {"X-ASR-Control-Key": key}, {"draining": enabled})
             return True
@@ -253,7 +436,7 @@ class Workers:
             return False
 
     def stop(self, backend):
-        if backend == "viegem" and self.selected.viegem_device == "mps":
+        if self._is_native_mps(backend):
             self.selected.native_viegem("stop")
         elif self._has_local_service(backend):
             service = self._service_name(backend)

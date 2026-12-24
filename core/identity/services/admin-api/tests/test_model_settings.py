@@ -486,6 +486,28 @@ def test_env_injected_nvidia_backend_enables_zero_config_runtime_switching(clien
     assert effective["token"] == "nvidia-env-secret"
 
 
+def test_apple_slot_uses_viegem_mps_model_and_isolates_from_unprovisioned_cpu(client, monkeypatch):
+    h = _internal()
+    monkeypatch.setenv("TINA_APPLE_TOKEN", "apple-mps-secret")
+    assert client.put("/internal/settings/transcription", headers=h, json={
+        "apple_url": "http://192.168.139.3:18005",
+        "default_backend": "apple",
+    }).status_code == 200
+    uid, tok = _user_token(client, email="mac-mps@example.test")
+    prefs = client.get("/user/transcription", headers={"X-API-Key": tok}).json()
+    assert "apple" in prefs["available_backends"]
+    assert "viegem" not in prefs["available_backends"]
+    assert prefs["effective"]["backend"] == "apple"
+    assert prefs["effective"]["label"] == "Apple GPU (VieGem MPS)"
+    assert prefs["effective"]["model"] == "5CD-AI/VieGem-ASR"
+    runtime = client.get(f"/internal/transcription/runtime?user_id={uid}", headers=h).json()
+    assert runtime["counts"] == {"apple": 1}
+    assert runtime["account"]["backend"] == "apple"
+    effective = client.get(f"/internal/users/{uid}/transcription", headers=h).json()
+    assert effective["model"] == "5CD-AI/VieGem-ASR"
+    assert effective["token"] == "apple-mps-secret"
+
+
 
 def test_retired_asr_preferences_use_the_configured_default(monkeypatch):
     from admin_api.app.main import _effective_transcription, _transcription_summary, _without_retired_transcription

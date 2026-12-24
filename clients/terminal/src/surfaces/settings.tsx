@@ -491,7 +491,7 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
     { key: "backend", label: "Backend", options: [
       { value: "managed", label: "Model selected above", disabled: true },
       { value: "default", label: "Follow platform default" },
-      { value: "apple", label: availableTranscriptionBackends.includes("apple") ? "Apple GPU (MLX/Metal)" : "Apple GPU (MLX/Metal) — not configured", disabled: !availableTranscriptionBackends.includes("apple") },
+      { value: "apple", label: availableTranscriptionBackends.includes("apple") ? "Apple GPU (VieGem MPS)" : "Apple GPU (VieGem MPS) — not configured", disabled: !availableTranscriptionBackends.includes("apple") },
       { value: "nvidia", label: availableTranscriptionBackends.includes("nvidia") ? "NVIDIA GPU (CUDA)" : "NVIDIA GPU (CUDA) — not configured", disabled: !availableTranscriptionBackends.includes("nvidia") },
       { value: "funasr", label: availableTranscriptionBackends.includes("funasr") ? "FunASR · Qwen + FSMN-VAD" : "FunASR · Qwen + FSMN-VAD — not configured", disabled: !availableTranscriptionBackends.includes("funasr") },
       { value: "sherpa", label: availableTranscriptionBackends.includes("sherpa") ? "Sherpa · Qwen INT8 + Silero" : "Sherpa · Qwen INT8 + Silero — not configured", disabled: !availableTranscriptionBackends.includes("sherpa") },
@@ -506,7 +506,7 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
       { value: "funasr", label: "FunASR · Qwen + FSMN-VAD" },
       { value: "sherpa", label: "Sherpa · Qwen INT8 + Silero" },
       { value: "viegem", label: "VieGem + LM" },
-      { value: "apple", label: "Apple GPU (MLX/Metal)" },
+      { value: "apple", label: "Apple GPU (VieGem MPS)" },
       { value: "nvidia", label: "NVIDIA GPU (CUDA)" },
     ] },
     { key: "url", label: "Deployment URL", placeholder: "existing TRANSCRIPTION_SERVICE_URL" },
@@ -515,8 +515,8 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
     { key: "sherpa_url", label: "Sherpa native URL", placeholder: "http://host.docker.internal:18001" },
     { key: "viegem_url", label: "VieGem + LM URL", placeholder: "http://host.docker.internal:18005" },
     { key: "viegem_token", label: "VieGem worker token", placeholder: "unchanged unless typed", secret: true },
-    { key: "apple_url", label: "Apple GPU (MLX/Metal) URL", placeholder: "http://host.docker.internal:8084" },
-    { key: "apple_token", label: "Apple GPU token", placeholder: "unchanged unless typed", secret: true },
+    { key: "apple_url", label: "Apple GPU (VieGem MPS) URL", placeholder: "http://host.docker.internal:18005" },
+    { key: "apple_token", label: "Apple GPU (VieGem MPS) token", placeholder: "unchanged unless typed", secret: true },
     { key: "nvidia_url", label: "NVIDIA GPU URL", placeholder: "CUDA transcription worker URL" },
     { key: "nvidia_token", label: "NVIDIA GPU token", placeholder: "unchanged unless typed", secret: true },
   ];
@@ -536,7 +536,7 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
     "openai-api": "OpenAI API", groq: "Groq", deepseek: "DeepSeek", gemini: "Gemini", bedrock: "AWS Bedrock", custom: "Custom endpoint",
   };
   const transcriptionLabels: Record<string, string> = {
-    "": "Deployment default", default: "Follow platform default", deployment: "Deployment endpoint", apple: "Apple GPU (MLX/Metal)",
+    "": "Deployment default", default: "Follow platform default", deployment: "Deployment endpoint", apple: "Apple GPU (VieGem MPS)",
     nvidia: "NVIDIA GPU (CUDA)", funasr: "FunASR · Qwen + FSMN-VAD", sherpa: "Sherpa · Qwen INT8 + Silero", ...Object.fromEntries(Object.entries(TRANSCRIPTION_PRESETS).map(([key, item]) => [key, item.label])), custom: "Custom endpoint",
   };
   const activeTranscriptionBackend = transcriptionSummary.backend === "default"

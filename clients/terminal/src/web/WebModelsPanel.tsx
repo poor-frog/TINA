@@ -1602,8 +1602,8 @@ function PersonalTranscriptionSection({
       label: "GPU (MacBook)",
       icon: <WebIcon name="sparkleSmall" size={18} />,
       description: macConfigured
-        ? "Apple Silicon GPU (MPS / Metal)"
-        : "Apple Silicon GPU not provisioned on this host",
+        ? "VieGem + LM · KenLM · FSMN-VAD · MPS"
+        : "VieGem MPS not provisioned on this host",
       badge: (
         <span className={macState.tone === "ready" ? styles.pillTagReady : styles.pillTag}>
           {macState.label}
@@ -1817,7 +1817,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
         <div className={styles.sectionTitleGroup}>
           <h2 className={styles.sectionTitle}>Global Transcription Backend</h2>
           <p className={styles.sectionLead}>
-            Configure the default CPU worker and optional GPU endpoints (CUDA, MacBook). Personal preferences take priority.
+            Configure the default CPU worker and optional GPU endpoints (CUDA, MacBook VieGem MPS). Personal preferences take priority.
           </p>
         </div>
       </div>
@@ -1846,7 +1846,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
             )}
             <option value="viegem">CPU (Default) — VieGem + LM</option>
             <option value="nvidia">GPU (CUDA) — NVIDIA</option>
-            <option value="apple">GPU (MacBook) — Apple MLX/Metal</option>
+            <option value="apple">GPU (MacBook) — VieGem MPS</option>
           </select>
         </div>
 
@@ -1904,13 +1904,13 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
 
         <div className={styles.field}>
           <label className={styles.fieldLabel} htmlFor="tina-global-apple-url">
-            GPU (MacBook) · Apple MLX/Metal endpoint
+            GPU (MacBook) · VieGem MPS endpoint
           </label>
           <input
             id="tina-global-apple-url"
             className={styles.input}
             value={values.apple_url ?? ""}
-            placeholder="http://host.docker.internal:8084"
+            placeholder="http://host.docker.internal:18005"
             onChange={(e) => setField("apple_url", e.target.value)}
           />
         </div>

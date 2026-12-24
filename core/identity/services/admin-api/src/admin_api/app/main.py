@@ -357,7 +357,7 @@ class CalendarPatch(BaseModel):
 # (mode "subscription" = the deployment's brokered credential — the mounted Claude Code
 # subscription or a deployment API key; mode "custom" = a user/operator-supplied
 # Anthropic-/OpenAI-compatible endpoint + key, "bedrock" = Bedrock Messages API + region/model,
-# and provider API modes use the selected agent adapter. Global transcription config stores deployment, Apple MLX,
+# and provider API modes use the selected agent adapter. Global transcription config stores deployment, VieGem MPS (Apple Silicon),
 # NVIDIA CUDA, and FunASR endpoints; per-user transcription prefs store a backend choice or a custom URL.
 # Per-user copies live in users.data["model_prefs"] / ["transcription_prefs"]; the
 # platform defaults live in platform_settings rows "models" / "transcription". Effective config
@@ -606,7 +606,7 @@ def _effective_transcription(user_cfg: dict, platform_cfg: dict) -> dict:
             result[output] = source[key]
     if backend in ("funasr", "sherpa"):
         result["model"] = "custom"
-    if backend == "viegem":
+    if backend in ("viegem", "apple"):
         result["model"] = "5CD-AI/VieGem-ASR"
     if user_cfg.get("runtime_enabled") == "false":
         result["disabled"] = True
@@ -625,7 +625,7 @@ def _transcription_summary(user_cfg: dict, platform_cfg: dict) -> dict:
     source = "user" if personal else "platform" if backend != "deployment" or config.get("url") else "environment"
     labels = {"funasr": "FunASR · Qwen3-ASR-0.6B + FSMN-VAD",
               "sherpa": "Sherpa · Qwen3-ASR-0.6B INT8 + Silero",
-              "apple": "Apple GPU (MLX/Metal)", "nvidia": "NVIDIA GPU (CUDA)",
+              "apple": "Apple GPU (VieGem MPS)", "nvidia": "NVIDIA GPU (CUDA)",
               "viegem": "VieGem + LM", "custom": "Custom endpoint", "deployment": "Deployment endpoint"}
     return {"backend": backend, "label": labels[backend],
             "model": config.get("model"), "source": source}
@@ -1763,11 +1763,15 @@ def create_app() -> FastAPI:
         """Only aggregate resource demand crosses to the host controller; no user list or credentials."""
         _check_internal_no_dev_bypass(request)
         platform = await _platform_setting("transcription", db)
-        counts = {"viegem": 0}
+        counts: dict[str, int] = {}
+        if platform.get("viegem_url") and platform.get("viegem_token"):
+            counts["viegem"] = 0
         if platform.get("nvidia_url") and platform.get("nvidia_token"):
             counts["nvidia"] = 0
         if platform.get("apple_url") and platform.get("apple_token"):
             counts["apple"] = 0
+        if not counts:
+            counts["viegem"] = 0
         account = None
         users = (await db.execute(select(
             User.id.label("user_id"),
@@ -1780,7 +1784,7 @@ def create_app() -> FastAPI:
             backend = config["backend"]
             if backend not in counts:
                 endpoint = (config.get("url") or "").rstrip("/")
-                if endpoint and endpoint == (platform.get("viegem_url") or "").rstrip("/"):
+                if "viegem" in counts and endpoint and endpoint == (platform.get("viegem_url") or "").rstrip("/"):
                     backend = "viegem"
                 elif "nvidia" in counts and endpoint and endpoint == (platform.get("nvidia_url") or "").rstrip("/"):
                     backend = "nvidia"

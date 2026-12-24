@@ -1,33 +1,23 @@
-# Apple Silicon transcription backend
+# Apple Silicon transcription backend (VieGem MPS)
 
-This endpoint runs **MLX Whisper on the Mac host**, using Apple's Metal GPU. It is a separate,
-native macOS process; Docker Desktop's Linux transcription containers cannot use the Mac's MPS/Metal
-device. Inference uses the upstream [`mlx-whisper`](https://github.com/ml-explore/mlx-examples/tree/main/whisper)
-implementation and the converted [`mlx-community/whisper-large-v3-turbo`](https://huggingface.co/mlx-community/whisper-large-v3-turbo) checkpoint.
+MLX Whisper has been retired. The `apple` (`GPU (MacBook)`) slot now controls **VieGem MPS**
+(`5CD-AI/VieGem-ASR` + KenLM + FSMN-VAD) running natively on macOS Apple Silicon via
+[`deploy/transcription/viegem`](../viegem/README.md) on port `18005`.
 
-## Start
+Docker Desktop / OrbStack Linux containers cannot access Apple's MPS/Metal device directly, so
+`deploy/compose/bin/stack.py` automatically runs the native macOS LaunchAgent
+(`local.tina.viegem`) with `TINA_VIEGEM_DEVICE=mps` and registers it under the `apple` slot
+(`apple_url`), keeping `viegem` (`CPU (Default)`) reserved for CPU workers.
 
-Requirements: Apple Silicon Mac, Python 3.11+, `uv`, and FFmpeg (`brew install ffmpeg`). From the
-TINA repository root:
+## Connect a remote Mac worker
 
-```bash
-cd core/meetings/services/transcription_mlx
-uv sync
-API_TOKEN='<a-long-random-token>' uv run uvicorn tina_transcription_mlx.main:app \
-  --host 0.0.0.0 --port 8084
-```
+If your main TINA stack runs on another host (for example a Linux/CPU machine), start the native
+VieGem MPS worker on the Apple Silicon Mac, then in **Settings → Global defaults → Global
+Transcription Backend** set:
 
-The first start downloads `mlx-community/whisper-large-v3-turbo` and warms the model; later starts
-use the local Hugging Face cache. Set `TINA_MLX_MODEL` before launch to choose another MLX Whisper
-checkpoint.
+- **GPU (MacBook) · VieGem MPS endpoint** (`apple_url`): `http://<mac-host>:18005`
+- **GPU (MacBook) token** (`apple_token`): the Mac worker's `TINA_VIEGEM_TOKEN`
 
-## Connect TINA
-
-In **Settings → Models → Global transcription backend**, set the **Apple GPU (MLX/Metal) URL** to
-`http://host.docker.internal:8084` and enter the same token in **Apple GPU token**. If the TINA
-meeting stack runs on another host, use the Mac's reachable LAN/VPN address instead and restrict
-inbound access to TINA. Then the Apple GPU option appears for users in **Your transcription backend**.
-
-The NVIDIA GPU option uses the existing `deploy/transcription/docker-compose.yml` CUDA worker; set its
-URL and token in the corresponding global fields. Each user can choose the backend for their own
-meeting bots. If a backend is not configured, its option stays disabled.
+When no local MPS LaunchAgent or remote `apple_url` is provisioned, the **GPU (MacBook)** option
+stays disabled (`Not available on this host`). On hosts without a CPU worker, **CPU (Default)**
+likewise stays disabled.

@@ -97,10 +97,8 @@ export type ManagedAsrBackend = "viegem" | "nvidia" | "apple";
 export type AsrRuntime = {
   instance: string;
   account: { backend: ManagedAsrBackend | null; enabled: boolean; revision: number };
-  counts: Partial<Record<ManagedAsrBackend, number>> & { viegem: number };
-  workers: Partial<Record<ManagedAsrBackend, { running: boolean; ready: boolean; device: string; draining?: boolean }>> & {
-    viegem: { running: boolean; ready: boolean; device: string; draining?: boolean };
-  };
+  counts: Partial<Record<ManagedAsrBackend, number>>;
+  workers: Partial<Record<ManagedAsrBackend, { running: boolean; ready: boolean; device: string; draining?: boolean }>>;
   operation: { backend: string; phase: string } | null;
   last_error?: string | null;
 };

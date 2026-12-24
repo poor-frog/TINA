@@ -66,7 +66,7 @@ beforeEach(() => {
         update.backend === "nvidia"
           ? "NVIDIA GPU (CUDA)"
           : update.backend === "apple"
-            ? "Apple GPU (MLX/Metal)"
+            ? "Apple GPU (VieGem MPS)"
             : "VieGem + LM",
       model: null,
       source: "user",
@@ -219,5 +219,39 @@ describe("WebModelsPanel 1-click Speech-to-Text compute selector", () => {
     fireEvent.click(cuda);
     await waitFor(() => expect(settingsApi.setAsrRuntime).toHaveBeenCalledWith("nvidia", true, 2));
     expect(vi.mocked(settingsApi.getAsrRuntime).mock.calls.length).toBe(callsBeforeClick);
+  });
+
+  it("maps GPU (MacBook) to VieGem MPS separately from CPU (Default)", async () => {
+    const macOnlyRuntime: settingsApi.AsrRuntime = {
+      instance: "test-instance",
+      account: { backend: "apple", enabled: true, revision: 2 },
+      counts: { apple: 1 },
+      workers: {
+        apple: { running: true, ready: true, device: "mps", draining: false },
+      },
+      operation: null,
+      last_error: null,
+    };
+    vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue(macOnlyRuntime);
+    vi.mocked(settingsApi.getTranscriptionPrefs).mockResolvedValue({
+      backend: "apple",
+      default_backend: "apple",
+      available_backends: ["default", "custom", "apple"],
+      effective: { backend: "apple", label: "Apple GPU (VieGem MPS)", model: "5CD-AI/VieGem-ASR", source: "platform" },
+    });
+
+    render(<WebModelsPanel scopeMode="personal" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
+
+    const group = await screen.findByRole("radiogroup", { name: "Transcription compute backend" });
+    const cpu = within(group).getByRole("radio", { name: "CPU (Default)" }) as HTMLInputElement;
+    const mac = within(group).getByRole("radio", { name: "GPU (MacBook)" }) as HTMLInputElement;
+
+    await waitFor(() => expect(mac.checked).toBe(true));
+    expect(mac.disabled).toBe(false);
+    expect(cpu.disabled).toBe(true);
+    expect(within(group).getByText("VieGem + LM · KenLM · FSMN-VAD · CPU")).toBeTruthy();
+    expect(within(group).getByText("VieGem + LM · KenLM · FSMN-VAD · MPS")).toBeTruthy();
+    expect(within(group).queryByText(/MLX/i)).toBeNull();
   });
 });
