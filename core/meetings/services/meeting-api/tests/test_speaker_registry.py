@@ -114,3 +114,47 @@ def test_registry_provenance_stays_off_ordinary_and_webhook_payloads():
     assert "speaker_registry" not in project_response_data(data,viewer_is_owner=False)
     assert "speaker_registry" not in project_list_data(data)
     assert "speaker_registry" not in clean_meeting_data(data)
+
+
+def test_teams_csrc_identity_unifies_turns_accepts_late_repaint_and_preserves_manual_override():
+    teams_meeting = {"id": 99, "platform": "teams", "native_meeting_id": "9340446274818"}
+    data = {}
+    first = {"segment_id": "csrc-201:1:1000", "speaker_key": "csrc:201", "session_uid": "sess-1",
+             "speaker": "", "source": "merged", "text": "hello", "start": 1, "end": 2}
+    assert observe(data, teams_meeting, [first])
+    assert first["speaker"] == "Unknown speaker"
+    assert first["speaker_status"] == "unknown"
+
+    # Late TrackNamer repaint + a second turn (even loaded from Postgres without speaker_key/source) unify under one speaker_id.
+    repainted = [
+        {"segment_id": "csrc-201:1:1000", "speaker_key": "csrc:201", "session_uid": "sess-1",
+         "speaker": "v nam", "source": "merged", "text": "hello", "start": 1, "end": 2},
+        {"segment_id": "csrc-201:2:4000", "session_uid": "sess-1", "speaker": "v nam", "text": "next turn", "start": 4, "end": 5},
+    ]
+    assert observe(data, teams_meeting, repainted)
+    assert repainted[0]["speaker_id"] == repainted[1]["speaker_id"] == first["speaker_id"]
+    assert repainted[0]["speaker"] == "v nam" and repainted[1]["speaker"] == "v nam"
+    assert repainted[0]["speaker_status"] == "observed"
+
+    # A stale blank row on the same CSRC never wipes an already-observed Teams name.
+    stale_blank = [{"segment_id": "csrc-201:3:7000", "speaker_key": "csrc:201", "session_uid": "sess-1",
+                    "speaker": "", "source": "merged", "text": "late draft", "start": 7, "end": 8}]
+    observe(data, teams_meeting, stale_blank)
+    assert stale_blank[0]["speaker_id"] == first["speaker_id"]
+    assert stale_blank[0]["speaker"] == "v nam"
+
+    # Manual owner rename still overrides later Teams repaints.
+    sid = first["speaker_id"]
+    rev = view(data, 99)["speakers"][0]["revision"]
+    update(data, teams_meeting, sid, SpeakerUpdate(expected_revision=rev, name="Việt Nam"), 7)
+    later = [{"segment_id": "csrc-201:4:9000", "speaker_key": "csrc:201", "session_uid": "sess-1",
+              "speaker": "v nam", "source": "merged", "text": "after rename", "start": 9, "end": 10}]
+    observe(data, teams_meeting, later)
+    assert later[0]["speaker"] == "Việt Nam"
+
+    # Non-CSRC Teams segments stay unattributed/unknown.
+    legacy = [{"segment_id": "seg_0:1000", "speaker_key": "seg_0", "session_uid": "sess-1",
+               "speaker": "Some Label", "source": "merged", "text": "legacy", "start": 10, "end": 11}]
+    observe(data, teams_meeting, legacy)
+    assert legacy[0]["speaker"] == "Unknown speaker"
+    assert legacy[0]["speaker_status"] == "unknown"

@@ -1109,7 +1109,11 @@ class InMemoryTranscriptStore:
         meeting = self._row_or_placeholder(meeting_id)
         if meeting["data"].get("artifact_deletion"):
             return
-        if meeting["data"].get("speaker_registry") or segment.get("participant_id"):
+        is_teams_csrc = meeting["platform"] == "teams" and (
+            str(segment.get("speaker_key") or "").startswith("csrc:")
+            or str(segment.get("segment_id") or "").startswith("csrc-")
+        )
+        if meeting["data"].get("speaker_registry") or segment.get("participant_id") or is_teams_csrc:
             observe(meeting["data"], {"id": int(meeting_id), "platform": meeting["platform"], "native_meeting_id": meeting["native_meeting_id"]}, [segment])
         if self._redis is not None:
             # Prod-topology mode: live segments land in the redis HASH (+ the db-writer's

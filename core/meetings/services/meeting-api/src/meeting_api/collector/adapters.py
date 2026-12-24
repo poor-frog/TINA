@@ -1613,7 +1613,11 @@ class SqlAlchemyTranscriptStore:
             if meeting is None or (meeting.data or {}).get("artifact_deletion"):
                 return
             data = dict(meeting.data or {})
-            if (data.get("speaker_registry") or segment.get("participant_id")) and observe(data, {"id": meeting.id, "platform": meeting.platform, "native_meeting_id": meeting.platform_specific_id}, [segment]):
+            is_teams_csrc = meeting.platform == "teams" and (
+                str(segment.get("speaker_key") or "").startswith("csrc:")
+                or str(segment.get("segment_id") or "").startswith("csrc-")
+            )
+            if (data.get("speaker_registry") or segment.get("participant_id") or is_teams_csrc) and observe(data, {"id": meeting.id, "platform": meeting.platform, "native_meeting_id": meeting.platform_specific_id}, [segment]):
                 meeting.data = data
                 await db.commit()
 
