@@ -499,8 +499,9 @@ async def request_bot(
         voice_agent_enabled = context_available and bool(os.getenv('TTS_SERVICE_URL', '').strip()) and pref is not False
     from ..lifecycle.voice import voice_pilot_rooms as _voice_pilot_rooms, voice_pilot_user_allowed
     voice_pilot_rooms = _voice_pilot_rooms()
+    _VOICE_CAPABLE_PLATFORMS = frozenset({"google_meet", "teams"})
     voice_assistant_capable = bool(
-        voice_agent_enabled and platform == "google_meet" and env_flag("TINA_MEETING_VOICE", False)
+        voice_agent_enabled and platform in _VOICE_CAPABLE_PLATFORMS and env_flag("TINA_MEETING_VOICE", False)
         and voice_pilot_user_allowed(user_id)
         and (not voice_pilot_rooms or native_meeting_id in voice_pilot_rooms)
     )
@@ -561,7 +562,7 @@ async def request_bot(
             "no transcription backend configured — set it in Settings or environment variables "
             "TRANSCRIPTION_SERVICE_URL + TRANSCRIPTION_SERVICE_TOKEN"
         )
-    audio_bridge = platform=='google_meet' and transcribe_enabled and env_flag('TINA_LIVEKIT_AUDIO',False)
+    audio_bridge = platform in _VOICE_CAPABLE_PLATFORMS and transcribe_enabled and env_flag('TINA_LIVEKIT_AUDIO',False)
     if audio_bridge:
         from ..lifecycle.audio import issue_audio_capability
         agent_url=os.environ.get('LIVEKIT_AGENT_URL','').rstrip('/')

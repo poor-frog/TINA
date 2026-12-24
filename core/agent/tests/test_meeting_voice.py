@@ -1190,3 +1190,35 @@ def test_context_include_initial_plan_returns_plan_and_skips_action_intents(voic
     assert task_ctx.status_code == 200
     assert task_ctx.json().get('task_flow_requested') is True
     assert 'initial_plan' not in task_ctx.json()
+
+
+def test_teams_platform_supports_voice_ready_agent_and_answer_while_zoom_remains_rejected(voice):
+    client, row, _, _, mutate = voice
+    row['platform'] = 'teams'
+    row['data']['voice_assistant'].update(engine='livekit', allow_general_knowledge=True)
+
+    ready = client.get('/api/internal/meeting-voice/1/ready', headers=HEADERS)
+    assert ready.status_code == 200
+    assert ready.json()['documents'] == ['wiki/shared.md']
+
+    ctx = client.post('/api/internal/meeting-voice/1/agent', headers=HEADERS, json={
+        'question': 'What is the approved budget?', 'revision': 1, 'operation': 'context',
+    })
+    assert ctx.status_code == 200
+    assert 'search_shared_documents' in ctx.json()['available_tools']
+
+    fast_ctx = client.post('/api/internal/meeting-voice/1/agent', headers=HEADERS, json={
+        'question': 'ASR là gì?', 'revision': 1, 'operation': 'context',
+    })
+    assert fast_ctx.status_code == 200
+
+    ans = client.post(URL, headers=HEADERS, json={'question': 'What is the approved budget?', 'revision': 1})
+    assert ans.status_code == 200 and '100' in ans.json()['text']
+
+    mutate[0] = lambda: json.dumps({'text': 'ASR là nhận dạng giọng nói.'})
+    fast_ans = client.post(URL, headers=HEADERS, json={'question': 'ASR là gì?', 'revision': 1})
+    assert fast_ans.status_code == 200 and 'ASR' in fast_ans.json()['text']
+
+    row['platform'] = 'zoom'
+    assert client.get('/api/internal/meeting-voice/1/ready', headers=HEADERS).status_code == 422
+    assert client.post(URL, headers=HEADERS, json={'question': 'What is the approved budget?', 'revision': 1}).status_code == 409

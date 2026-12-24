@@ -16,10 +16,10 @@ function runPactl(args: string[]): Promise<void> {
     });
   });
 }
-async function setTtsMute(muted: boolean): Promise<void> {
-  await runPactl(['set-sink-mute', 'tts_sink', muted ? '1' : '0']);
+async function setTtsMute(muted: boolean, execPactl: (args: string[]) => Promise<void> = runPactl): Promise<void> {
+  await execPactl(['set-sink-mute', 'tts_sink', muted ? '1' : '0']);
   // The source must stay available to Chromium; Meet UI + the dedicated TTS sink gate speech.
-  await runPactl(['set-source-mute', 'virtual_mic', '0']);
+  await execPactl(['set-source-mute', 'virtual_mic', '0']);
 }
 export type PlaybackOutcome = 'completed' | 'failed' | 'stopped';
 export interface SpeechTiming {
@@ -50,6 +50,7 @@ export interface TtsPlaybackOptions {
   profile?:()=>string|undefined;
   meetingId?: number;
   setMute?: (muted: boolean) => void | Promise<void>;
+  execPactl?: (args: string[]) => Promise<void>;
   spawnProcess?: () => ChildProcess;
   requestTimeoutMs?: number;
   service?: (text:string) => {baseUrl:string;token:string;revision:number;requestId:string} | undefined;
@@ -62,7 +63,7 @@ export function createTtsPlayback(log: (m: string) => void = () => {}, options: 
   let muteQueue: Promise<void> = Promise.resolve();
   const mute = (value: boolean): Promise<boolean> => {
     const run = muteQueue.then(async () => {
-      try { await (options.setMute ?? setTtsMute)(value); return true; }
+      try { await (options.setMute ?? (muted => setTtsMute(muted, options.execPactl)))(value); return true; }
       catch { log('[tts] microphone control failed'); return false; }
     });
     muteQueue = run.then(() => {}, () => {});

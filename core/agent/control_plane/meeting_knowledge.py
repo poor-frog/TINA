@@ -690,8 +690,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
     def voice_ready(request: Request, meeting_id: int):
         request, row, _, _, documents = voice_context(request, meeting_id, with_canonical=False)
         voice_shared_rows(request,row)
-        if row.get('platform') != 'google_meet':
-            raise HTTPException(422, 'Voice assistant requires Google Meet')
+        if row.get('platform') not in ('google_meet', 'teams'):
+            raise HTTPException(422, 'Voice assistant requires Google Meet or Microsoft Teams')
         if prewarm_voice is not None:
             prewarm_voice()
         return {'documents': list(documents)}
@@ -905,7 +905,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if turn_id:
             request, row, base, _, _ = voice_context(request, meeting_id, with_canonical=False, with_documents=False)
             policy = (row.get('data') or {}).get('voice_assistant') or {}
-            if (row.get('status') != 'active' or row.get('platform') != 'google_meet'
+            if (row.get('status') != 'active' or row.get('platform') not in ('google_meet', 'teams')
                     or not policy.get('enabled') or policy.get('revision') != body.revision):
                 raise HTTPException(409, 'Voice sharing policy changed')
             if (row.get('data') or {}).get('artifact_deletion'):
@@ -940,7 +940,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             return request, row, base, policy, candidates
         request, row, base, canonical, documents = voice_context(request, meeting_id)
         policy = (row.get('data') or {}).get('voice_assistant') or {}
-        if (row.get('status') != 'active' or row.get('platform') != 'google_meet'
+        if (row.get('status') != 'active' or row.get('platform') not in ('google_meet', 'teams')
                 or not policy.get('enabled') or policy.get('revision') != body.revision):
             raise HTTPException(409, 'Voice sharing policy changed')
         paths = policy.get('documents', [])
@@ -1152,7 +1152,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if fast_public:
             request,row,base,_,_=voice_context(request,meeting_id,with_canonical=False,with_documents=False)
             policy=(row.get('data') or {}).get('voice_assistant') or {}
-            if (row.get('status')!='active' or row.get('platform')!='google_meet'
+            if (row.get('status')!='active' or row.get('platform') not in ('google_meet','teams')
                     or not policy.get('enabled') or policy.get('revision')!=body.revision):
                 raise HTTPException(409,'Voice sharing policy changed')
             if (row.get('data') or {}).get('artifact_deletion'):
@@ -1441,7 +1441,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if fast_public:
             request, row, base, _, _ = voice_context(request, meeting_id, with_canonical=False, with_documents=False)
             policy = (row.get('data') or {}).get('voice_assistant') or {}
-            if (row.get('status') != 'active' or row.get('platform') != 'google_meet'
+            if (row.get('status') != 'active' or row.get('platform') not in ('google_meet', 'teams')
                     or not policy.get('enabled') or policy.get('revision') != body.revision):
                 raise HTTPException(409, 'Voice sharing policy changed')
             if (row.get('data') or {}).get('artifact_deletion'):

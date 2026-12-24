@@ -381,6 +381,10 @@ services:
     environment:
       - TINA_AGENT_API_PORT=8100
       - TINA_VOICE_EMBED_DIR=${TINA_VOICE_EMBED_DIR:-/opt/tina/voice-retrieval}
+      # Warm in-container worker pool for voice & stateless completions (avoids ~25-30s Docker
+      # container cold-starts per voice turn; matches staging/floci-ecs).
+      - TINA_MEETING_VOICE_LOCAL_COMPLETION=${TINA_MEETING_VOICE_LOCAL_COMPLETION:-1}
+      - TINA_LOCAL_COMPLETION_POOL=${TINA_LOCAL_COMPLETION_POOL:-1}
       - TINA_RUNTIME_API_URL=http://runtime:8090
       # P0 SSE ownership: agent-api verifies meeting-row ownership before opening /api/meeting/stream (owner-scoped like /ws).
       - TINA_MEETING_API_URL=http://meeting-api:8080

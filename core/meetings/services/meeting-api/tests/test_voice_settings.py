@@ -129,9 +129,10 @@ async def test_kws_readiness_is_owner_scoped_and_requires_current_fresh_session(
     redis=FakeRedis(decode_responses=True)
     class Repo:
         async def list_meetings(self, user, **kwargs):
-            assert user==7 and kwargs=={'status':['active'],'platform':'google_meet','limit':20,'slim':True}
-            return [{'id':1,'user_id':7,'status':'active'}, {'id':2,'user_id':8,'status':'active'},
-                    {'id':3,'user_id':7,'status':'active'}]
+            assert user==7 and kwargs=={'status':['active'],'limit':20,'slim':True}
+            return [{'id':1,'user_id':7,'status':'active','platform':'google_meet'},
+                    {'id':2,'user_id':8,'status':'active','platform':'google_meet'},
+                    {'id':3,'user_id':7,'status':'active','platform':'teams'}]
         async def list_sessions(self, meeting_id): return ['current']
     snapshot={'engine':'livekit-wakeword','version':'2.1.1','mode':'activation','device':'cpu','status':'ready',
               'models':['hey_tina','tina_oi'],'observed_at_ms':int(time.time()*1000)}

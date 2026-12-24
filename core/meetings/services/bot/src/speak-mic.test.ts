@@ -44,6 +44,12 @@ test('a stalled renderer bounds Stop and fences late unmute until mute is verifi
 });
 
 test('stopping TTS mutes its sink but keeps the system microphone available to Meet', async () => {
+  if (process.platform === 'win32') {
+    const calls: string[] = [];
+    await createTtsPlayback(undefined, { execPactl: async args => { calls.push(args.join(' ')); } }).stop();
+    assert.deepEqual(calls, ['set-sink-mute tts_sink 1', 'set-source-mute virtual_mic 0']);
+    return;
+  }
   const dir=mkdtempSync(join(tmpdir(),'tina-mic-gate-')),before=process.env.PATH;
   const log=join(dir,'calls');
   writeFileSync(join(dir,'pactl'),'#!/bin/sh\nprintf "%s\\n" "$*" >> "$TINA_TEST_PACTL_LOG"\n',{mode:0o700});
@@ -204,4 +210,82 @@ test('speak() with dynamic keepOpen callback skips UI mic toggle into prepared p
   assert.deepEqual(micTransitions, [true, false]);
   assert(timings[0]!.micUnmutedAtMs! - timings[0]!.micUnmuteStartedAtMs! >= 10);
   assert.equal(timings[1]!.micUnmutedAtMs! - timings[1]!.micUnmuteStartedAtMs!, 0);
+});
+
+test('Teams microphone control handles #microphone-button, data-tid toggle-mute, Vietnamese labels, and ignores decoys/disabled', async () => {
+  const previous = (globalThis as any).document;
+  try {
+    // 1. Teams English shortcut labels on #microphone-button
+    {
+      let on = false, clicks = 0, spoken = 0;
+      const btn = {
+        disabled: false,
+        getAttribute(name: string) { return name === 'aria-label' ? (on ? 'Mute mic (Ctrl+Shift+M)' : 'Unmute mic (Ctrl+Shift+M)') : null; },
+        click() { clicks++; on = !on; },
+      };
+      (globalThis as any).document = { querySelector: (sel: string) => (sel === '#microphone-button' ? btn : null), querySelectorAll: () => [btn] };
+      const page = { async evaluate(fn: any, arg: any) { return fn(arg); } };
+      const controller = createSpeakController(page as any, { platform: 'teams', voiceAgentEnabled: true } as any,
+        () => ({ async speak() { assert(on); spoken++; return 'completed'; }, stop() {} }));
+      assert.equal(await controller.speak('Hello Teams'), 'completed');
+      assert.equal(spoken, 1);
+      assert.equal(clicks, 2);
+      assert.equal(on, false);
+    }
+
+    // 2. Teams Vietnamese UI on [data-tid="toggle-mute"] while ignoring settings & mute-all decoys
+    {
+      let on = false, clicks = 0, decoyClicks = 0, spoken = 0;
+      const decoySettings = {
+        disabled: false,
+        getAttribute: (name: string) => (name === 'aria-label' ? 'Cài đặt thiết bị micrô' : null),
+        click() { decoyClicks++; },
+      };
+      const decoyAll = {
+        disabled: false,
+        getAttribute: (name: string) => (name === 'aria-label' ? 'Tắt tiếng tất cả mọi người' : null),
+        click() { decoyClicks++; },
+      };
+      const viBtn = {
+        disabled: false,
+        getAttribute(name: string) { return name === 'aria-label' ? (on ? 'Tắt tiếng micrô (Ctrl+Shift+M)' : 'Bật tiếng micrô (Ctrl+Shift+M)') : null; },
+        click() { clicks++; on = !on; },
+      };
+      (globalThis as any).document = {
+        querySelector: (sel: string) => (sel === '[data-tid="toggle-mute"]' ? viBtn : null),
+        querySelectorAll: () => [decoySettings, decoyAll, viBtn],
+      };
+      const page = { async evaluate(fn: any, arg: any) { return fn(arg); } };
+      const controller = createSpeakController(page as any, { platform: 'teams', voiceAgentEnabled: true } as any,
+        () => ({ async speak() { assert(on); spoken++; return 'completed'; }, stop() {} }));
+      assert.equal(await controller.speak('Xin chào Teams'), 'completed');
+      assert.equal(spoken, 1);
+      assert.equal(clicks, 2);
+      assert.equal(decoyClicks, 0);
+      assert.equal(on, false);
+    }
+
+    // 3. Teams hard-muted (disabled by organizer) fails closed without clicking
+    {
+      let clicks = 0, spoken = 0;
+      const disabledBtn = {
+        disabled: false,
+        getAttribute(name: string) {
+          if (name === 'aria-disabled') return 'true';
+          if (name === 'aria-label') return 'Unmute';
+          return null;
+        },
+        click() { clicks++; },
+      };
+      (globalThis as any).document = { querySelector: (sel: string) => (sel === '#microphone-button' ? disabledBtn : null), querySelectorAll: () => [disabledBtn] };
+      const page = { async evaluate(fn: any, arg: any) { return fn(arg); } };
+      const controller = createSpeakController(page as any, { platform: 'teams', voiceAgentEnabled: true } as any,
+        () => ({ async speak() { spoken++; return 'completed'; }, stop() {} }));
+      assert.equal(await controller.speak('Blocked reply'), 'failed');
+      assert.equal(clicks, 0);
+      assert.equal(spoken, 0);
+    }
+  } finally {
+    (globalThis as any).document = previous;
+  }
 });

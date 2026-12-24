@@ -1,26 +1,46 @@
 /** Serialized into the meeting page; keep every dependency inside this function. */
 export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boolean;platform:string}):Promise<boolean|undefined> {
   const doc = (globalThis as any).document;
-  const findButton = (): any => {
-    if (platform === 'teams') return doc?.querySelector('#microphone-button');
-    if (platform === 'zoom') return doc?.querySelector('.join-audio-container__btn');
-    return Array.from(doc?.querySelectorAll('[role="button"],button') ?? [])
-      .find((candidate: any) => /microphone|mute audio/i.test(candidate.getAttribute('aria-label') ?? '')
-        && readState(candidate) !== undefined);
-  };
   const readState = (button: any): boolean | undefined => {
     if (!button) return undefined;
     const label = `${button.getAttribute('aria-label') ?? ''} ${button.getAttribute('title') ?? ''}`.toLowerCase();
-    if (/problem|show more info|settings/.test(label)) return undefined;
+    if (/problem|show more info|settings|device|audio options|more options|sự cố|cài đặt|thiết bị|tùy chọn/.test(label)) return undefined;
     if (platform === 'google_meet') {
       // Meet also renders remote-participant mute controls; only self-microphone actions are authoritative.
       if (!/^(?:turn (?:on|off)|unmute|mute|enable|disable|toggle)(?: (?:the|my))? microphone\b/.test(label.trim())) return undefined;
       const muted = button.getAttribute('data-is-muted');
       if (muted === 'true' || muted === 'false') return muted === 'false';
     }
-    if (/unmute|turn on.*microphone|enable microphone/.test(label)) return false;
-    if (!/toggle/.test(label) && /mute|turn off.*microphone|disable microphone/.test(label)) return true;
+    if (platform === 'teams') {
+      // Teams also renders remote/all-participant mute buttons; exclude them from self-mic matching.
+      if (/everyone|all participants|participant|attendee|người dự|người tham gia|tất cả mọi người/.test(label)) return undefined;
+      const muted = button.getAttribute('data-is-muted');
+      if (muted === 'true' || muted === 'false') return muted === 'false';
+    }
+    if (/\bunmute\b|turn on.*microphone|enable microphone|bật tiếng|bật mic|mở tiếng|mở mic/.test(label)) return false;
+    if (!/\btoggle\b/.test(label) && (/\bmute\b|turn off.*microphone|disable microphone|tắt tiếng|tắt mic/.test(label))) return true;
     return undefined;
+  };
+  const findButton = (): any => {
+    if (platform === 'teams') {
+      for (const selector of [
+        '#microphone-button',
+        '[data-tid="toggle-mute"]',
+        '[data-tid="microphone-button"]',
+        'button[id*="microphone-button"]',
+      ]) {
+        const direct = doc?.querySelector?.(selector);
+        if (direct) return direct;
+      }
+      return Array.from(doc?.querySelectorAll?.('[role="button"],button') ?? [])
+        .find((candidate: any) => /microphone|mic\b|micrô|mute|unmute|tắt tiếng|bật tiếng/i.test(
+          `${candidate.getAttribute('aria-label') ?? ''} ${candidate.getAttribute('title') ?? ''}`,
+        ) && readState(candidate) !== undefined);
+    }
+    if (platform === 'zoom') return doc?.querySelector('.join-audio-container__btn');
+    return Array.from(doc?.querySelectorAll('[role="button"],button') ?? [])
+      .find((candidate: any) => /microphone|mute audio/i.test(candidate.getAttribute('aria-label') ?? '')
+        && readState(candidate) !== undefined);
   };
   // Chromium's system-mute notification can lag after PulseAudio recovers.
   let button = findButton();

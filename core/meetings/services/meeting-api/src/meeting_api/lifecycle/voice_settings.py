@@ -63,13 +63,13 @@ def build_voice_settings_router(redis, client_factory=httpx.AsyncClient, repo=No
                                           'device':'cpu','ready':info.get('audio_bridge_ready') is True}
             except (httpx.HTTPError,ValueError,TypeError,AttributeError):pass
         wake = {'method':'livekit_wakeword', 'engine':'LiveKit WakeWord', 'version':'2.1.1', 'device':'cpu',
-                'names':['TINA ơi','hey TINA'], 'platforms':['google_meet'], 'status':'no_active_bot', 'sessions':[]}
+                'names':['TINA ơi','hey TINA'], 'platforms':['google_meet', 'teams'], 'status':'no_active_bot', 'sessions':[]}
         if repo is not None and store is not None:
             from .voice import KwsStatus
             from pydantic import ValidationError
-            rows = await store.list_meetings(user, status=['active'], platform='google_meet', limit=20, slim=True)
-            # list_meetings also returns shared rooms; only the owner's bots may report private runtime status.
-            rows = [r for r in rows if str(r.get('user_id')) == str(user) and r.get('status') == 'active'][:20]
+            rows = await store.list_meetings(user, status=['active'], limit=20, slim=True)
+            # list_meetings also returns shared rooms; only the owner's bots on voice-capable platforms may report private runtime status.
+            rows = [r for r in rows if str(r.get('user_id')) == str(user) and r.get('status') == 'active' and r.get('platform') in (None, 'google_meet', 'teams')][:20]
             raw = await redis.mget([f'meeting:voice:{r["id"]}:state' for r in rows]) if rows else []
             for row, value in zip(rows, raw):
                 sessions = await repo.list_sessions(meeting_id=row['id'])
