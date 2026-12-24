@@ -223,6 +223,97 @@
   margin-inline-end: auto;
 }
 
+.compact {
+  display: inline-flex;
+  align-items: center;
+}
+
+.anchorRoot {
+  position: relative;
+}
+
+.root .triggerCompact {
+  width: auto;
+  min-height: 30px;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border-color: var(--date-line);
+  background: color-mix(in srgb, var(--date-ink) 4%, transparent);
+  color: var(--date-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.root .triggerCompact[data-has-value="true"] {
+  color: var(--date-ink);
+}
+
+.root .triggerCompact:hover:not(:disabled) {
+  border-color: var(--tw-line-strong, var(--date-field));
+  background: color-mix(in srgb, var(--date-ink) 8%, transparent);
+  color: var(--date-ink);
+}
+
+.root .triggerCompact svg {
+  color: var(--date-muted);
+}
+
+.layoutDateOnly {
+  display: block;
+}
+
+.panelAbove {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  inset-inline-end: 0;
+  z-index: 40;
+  width: min(286px, calc(100dvw - 40px));
+  margin-block-start: 0;
+  border-radius: 16px;
+  border-color: var(--tw-line-strong, var(--date-line));
+  box-shadow:
+    0 16px 40px -10px color-mix(in srgb, var(--tw-bg, var(--date-surface)) 78%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--date-ink) 5%, transparent);
+}
+
+:global(html[data-theme="light"]) .panelAbove {
+  box-shadow:
+    0 16px 36px -10px color-mix(in srgb, var(--date-ink) 18%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--date-ink) 8%, transparent);
+}
+
+.panelAbove .month strong {
+  font-size: 13px;
+}
+
+.panelAbove .month button {
+  width: 30px;
+  min-height: 30px;
+}
+
+.panelAbove .days button {
+  min-height: 32px;
+  font-size: 12.5px;
+}
+
+.actionsCompact {
+  justify-content: space-between;
+  margin-block-start: 8px;
+  padding-block-start: 8px;
+}
+
+.actionsCompact button {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.actionsCompact .clear {
+  margin-inline-end: 0;
+}
+
 @container (max-width: 380px) {
   .layout {
     grid-template-columns: minmax(0, 1fr);

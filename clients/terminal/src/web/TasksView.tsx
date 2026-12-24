@@ -1,22 +1,22 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { ArrowDownWideNarrow, Check, Rows3, SlidersHorizontal, Star, X } from "lucide-react";
 import { usePublishTinaUiState } from "./TinaCopilotProvider";
 import { WebIcon } from "./Icons";
-import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
-import { LucianTaskChecklist } from "./lucian/LucianTaskChecklist";
 import {
-  PinTaskCard,
-  type PinTaskItem,
-  type PinTaskMenuItem,
-  type PinTaskOption,
-  type PinTaskPerson,
-  type PinTaskPropertyRow,
-} from "./PinTaskCard";
+  taskBoardColumn,
+  TasksBoardView,
+  type BoardColumnId,
+  type BoardSwimlaneMode,
+  type WipLimitsMap,
+} from "./TasksBoardView";
+import { TaskDetailDrawer } from "./TaskDetailDrawer";
+import { CreateTaskModal } from "./CreateTaskModal";
 import { emitWebToast } from "./lucian/webToast";
 import { patchFrontmatterField } from "./knowledgeFriendly";
-import { Markdown } from "../ui-kit/Markdown";
-import { Select, type SelectOption, type SelectOptionGroup } from "../ui-kit/Select";
+import { Select, type SelectOption } from "../ui-kit/Select";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import {
   deleteWorkspaceDocument,
@@ -33,24 +33,28 @@ import {
   type Membership,
 } from "../surfaces/workspaceApi";
 import type { MeetingMock } from "../surfaces/meetingModel";
-import { presentError } from "../surfaces/apiClient";
+import { ApiError, presentError } from "../surfaces/apiClient";
 import {
+  appendMarkdownCommentInContent,
   appendMarkdownSubtaskInContent,
   applyTaskDocumentEdits,
   buildStandaloneTaskMarkdown,
   buildWorkspaceCatalog,
-  extractTaskAssignees,
-  groupWorkspaceTasks,
+  classifyTaskDueBucket,
+  deleteMarkdownCommentInContent,
+  extractCommentsSection,
   isTaskDone,
+  isTaskHighPriority,
   matchesAssignedToMe,
   parseMarkdownSubtasks,
   parseWorkspaceTaskFile,
   PERSONAL_WORKSPACE_KEY,
-  setAllMarkdownSubtasksInContent,
-  stripMarkdownSubtaskLines,
+  sortWorkspaceTasks,
+  stripMarkdownCommentsSection,
   TASK_FILE_RE,
   toggleMarkdownSubtaskInContent,
-  type TaskGroupMode,
+  updateMarkdownCommentInContent,
+  type TaskSortMode,
   type WorkspaceCatalogEntry,
   type WorkspaceTaskItem,
 } from "./tasksViewHelpers";
@@ -58,47 +62,35 @@ import styles from "./tasksView.module.css";
 
 const MAX_READ_CONCURRENCY = 6;
 
-const TASK_PRIORITY_OPTIONS: readonly PinTaskOption[] = [
-  { value: "urgent", label: "Urgent", tone: "red" },
-  { value: "high", label: "High", tone: "orange" },
-  { value: "medium", label: "Medium", tone: "blue" },
-  { value: "low", label: "Low", tone: "gray" },
-  { value: "", label: "None", tone: "gray" },
+const BOARD_STATUS_LABELS: Record<string, string> = {
+  draft: "Draft",
+  open: "Open",
+  in_progress: "In Progress",
+  done: "Done",
+};
+
+const TASK_SWIMLANE_STORAGE_KEY = "tina.tasks.boardSwimlane";
+const TASK_WIP_STORAGE_KEY = "tina.tasks.wipLimits";
+const DEFAULT_WIP_LIMITS: WipLimitsMap = { in_progress: 8 };
+
+type TaskPriorityFilter = "all" | "high+" | "urgent" | "high" | "medium" | "low";
+type ToolbarMenuId = "lanes" | "sort" | "filter" | null;
+
+const SORT_MENU_OPTIONS: ReadonlyArray<{ value: TaskSortMode; label: string }> = [
+  { value: "default", label: "Manual order" },
+  { value: "priority", label: "Priority" },
+  { value: "due", label: "Due date" },
+  { value: "title", label: "Title" },
 ];
 
-const TASK_STATUS_OPTIONS: readonly PinTaskOption[] = [
-  { value: "open", label: "Open", tone: "blue" },
-  { value: "in_progress", label: "In Progress", tone: "amber" },
-  { value: "draft", label: "Draft", tone: "violet" },
-  { value: "done", label: "Done", tone: "green" },
+const PRIORITY_FILTER_OPTIONS: ReadonlyArray<{ value: TaskPriorityFilter; label: string }> = [
+  { value: "all", label: "All priorities" },
+  { value: "high+", label: "High & Urgent" },
+  { value: "urgent", label: "Urgent" },
+  { value: "high", label: "High" },
+  { value: "medium", label: "Medium" },
+  { value: "low", label: "Low" },
 ];
-
-const CREATE_PRIORITY_SELECT_OPTIONS: ReadonlyArray<SelectOption> = [
-  { value: "", label: "Priority: None" },
-  { value: "low", label: "Priority: Low" },
-  { value: "medium", label: "Priority: Medium" },
-  { value: "high", label: "Priority: High" },
-  { value: "urgent", label: "Priority: Urgent" },
-];
-
-const GROUP_STATUS_OPTIONS: readonly PinTaskOption[] = [
-  { value: "todo", label: "To Do", tone: "gray" },
-  { value: "in_progress", label: "In Progress", tone: "amber" },
-  { value: "done", label: "Done", tone: "green" },
-];
-
-function normalizeTaskStatusValue(state: string): string {
-  const s = state.trim().toLowerCase();
-  if (isTaskDone(s)) return "done";
-  if (s === "in_progress" || s === "in progress") return "in_progress";
-  if (s === "draft") return "draft";
-  return "open";
-}
-
-function normalizeTaskPriorityValue(priority: string): string {
-  const p = priority.trim().toLowerCase();
-  return ["urgent", "high", "medium", "low"].includes(p) ? p : "";
-}
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -154,29 +146,62 @@ export function TasksView({
   const syncedWorkspacesRef = useRef<Set<string>>(new Set());
 
   const [tasks, setTasks] = useState<WorkspaceTaskItem[]>([]);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"all" | "open" | "done">(() => {
-    if (typeof window === "undefined") return "all";
-    const status = new URLSearchParams(window.location.search).get("taskStatus");
-    return status === "open" || status === "done" ? status : "all";
+  const [selectedKey, setSelectedKey] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    return new URLSearchParams(window.location.search).get("task");
   });
+  const prefersReduced = useReducedMotion();
   const [assignedToMe, setAssignedToMe] = useState(false);
+  const [overdueOnly, setOverdueOnly] = useState(false);
+  const [priorityFilter, setPriorityFilter] = useState<TaskPriorityFilter>("all");
+  const [starredOnly, setStarredOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<TaskSortMode>("default");
+  const [openMenu, setOpenMenu] = useState<ToolbarMenuId>(null);
+  const menuGroupRef = useRef<HTMLDivElement>(null);
+  const lanesBtnRef = useRef<HTMLButtonElement>(null);
+  const sortBtnRef = useRef<HTMLButtonElement>(null);
+  const filterBtnRef = useRef<HTMLButtonElement>(null);
+  const [boardSwimlane, setBoardSwimlane] = useState<BoardSwimlaneMode>(() => {
+    if (typeof window === "undefined") return "none";
+    const fromUrl = new URLSearchParams(window.location.search).get("swimlane");
+    if (fromUrl === "workspace" || fromUrl === "meeting" || fromUrl === "none") return fromUrl;
+    try {
+      const saved = window.localStorage.getItem(TASK_SWIMLANE_STORAGE_KEY);
+      if (saved === "workspace" || saved === "meeting") return saved;
+    } catch {
+      /* ignore storage errors */
+    }
+    return "none";
+  });
+  const [wipLimits, setWipLimits] = useState<WipLimitsMap>(() => {
+    if (typeof window === "undefined") return DEFAULT_WIP_LIMITS;
+    try {
+      const raw = window.localStorage.getItem(TASK_WIP_STORAGE_KEY);
+      if (!raw) return DEFAULT_WIP_LIMITS;
+      const parsed = JSON.parse(raw) as WipLimitsMap;
+      return parsed && typeof parsed === "object" ? parsed : DEFAULT_WIP_LIMITS;
+    } catch {
+      return DEFAULT_WIP_LIMITS;
+    }
+  });
   const [meetingFilter, setMeetingFilter] = useState<string>("all");
-  const [groupBy, setGroupBy] = useState<TaskGroupMode>("list");
-  const [showTaskOnMobile, setShowTaskOnMobile] = useState(false);
-  const taskDetailRef = useRef<HTMLElement>(null);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return Boolean(new URLSearchParams(window.location.search).get("task"));
+  });
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const selectedButtonRef = useRef<HTMLButtonElement | null>(null);
   const writeInProgress = useRef(false);
   const [query, setQuery] = useState("");
   const tasksUiState = useMemo(
     () => ({
       tasks_filter: {
-        status: filter,
+        status: "all" as const,
         workspace: workspace === "" ? "personal" : workspace,
         ...(query.trim() ? { search: query.trim() } : {}),
       },
     }),
-    [filter, query, workspace],
+    [query, workspace],
   );
   usePublishTinaUiState("tasks", tasksUiState);
   const [loading, setLoading] = useState(true);
@@ -192,8 +217,10 @@ export function TasksView({
   const [newAssignee, setNewAssignee] = useState("");
   const [newDue, setNewDue] = useState("");
   const [newPriority, setNewPriority] = useState("");
+  const [newState, setNewState] = useState<BoardColumnId>("open");
   const [newNote, setNewNote] = useState("");
   const [creatingBusy, setCreatingBusy] = useState(false);
+  const [commentBusy, setCommentBusy] = useState(false);
 
   // Inline edit / delete state for selected task
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -208,7 +235,6 @@ export function TasksView({
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [newSubtaskDraft, setNewSubtaskDraft] = useState("");
   const [addingSubtask, setAddingSubtask] = useState(false);
-  const [batchBusyGroupKey, setBatchBusyGroupKey] = useState<string | null>(null);
 
   const workspaceCatalog = useMemo(
     () => buildWorkspaceCatalog({ attached, activeSet, memberships }),
@@ -259,24 +285,22 @@ export function TasksView({
   useEffect(() => {
     const syncFromUrl = () => {
       const params = new URLSearchParams(window.location.search);
-      const status = params.get("taskStatus");
-      setFilter(status === "open" || status === "done" ? status : "all");
+      const taskParam = params.get("task");
+      if (taskParam) {
+        setSelectedKey(taskParam);
+        setDrawerOpen(true);
+      } else {
+        setDrawerOpen(false);
+      }
       const wsParam = params.get("ws");
       if (wsParam === "personal") setWorkspace("");
       else if (wsParam && wsParam.trim()) setWorkspace(wsParam.trim());
       else setWorkspace("all");
-      setShowTaskOnMobile(false);
     };
     syncFromUrl();
     window.addEventListener("popstate", syncFromUrl);
     return () => window.removeEventListener("popstate", syncFromUrl);
   }, []);
-
-  useEffect(() => {
-    if (showTaskOnMobile && selectedButtonRef.current?.getClientRects().length === 0) {
-      taskDetailRef.current?.focus();
-    }
-  }, [showTaskOnMobile]);
 
   useEffect(() => {
     let active = true;
@@ -359,7 +383,7 @@ export function TasksView({
 
       const merged = perWorkspace.flatMap((r) => r.items);
       setTasks(merged);
-      setSelectedKey((cur) => (cur && merged.some((i) => i.key === cur) ? cur : merged[0]?.key ?? null));
+      setSelectedKey((cur) => (cur && merged.some((i) => i.key === cur) ? cur : null));
       setError(null);
       setPartialError(
         failed.length > 0
@@ -466,60 +490,6 @@ export function TasksView({
     };
   }, [catalogLoaded, load, runMeetingTaskBackfill]);
 
-  const handleToggleDone = useCallback(
-    async (taskKey: string, nextDone: boolean) => {
-      const target = tasks.find((t) => t.key === taskKey);
-      if (!target || !target.workspaceWritable || writeInProgress.current) return;
-      const reqWorkspace = workspace;
-      const targetSlug = target.workspaceSlug;
-      writeInProgress.current = true;
-      const nextState = nextDone ? "done" : "open";
-
-      setTogglingKey(taskKey);
-      setError(null);
-
-      try {
-        const doc = targetSlug
-          ? await readWorkspaceDocument(target.path, { slug: targetSlug })
-          : await readWorkspaceDocument(target.path);
-        let patched = patchFrontmatterField(doc.content, "status", nextState);
-        patched = patchFrontmatterField(patched, "state", nextState);
-        await saveWorkspaceDocument({
-          path: target.path,
-          ...(targetSlug ? { slug: targetSlug } : {}),
-          content: patched,
-          expected_sha256: doc.sha256,
-          commit: false,
-          commit_message: `${nextDone ? "Complete" : "Reopen"} task ${target.title}`,
-        });
-        window.dispatchEvent(
-          new CustomEvent("tina:tasks-changed", {
-            detail: {
-              source: "tasks-view",
-              path: target.path,
-              workspace: targetSlug || "personal",
-              done: nextDone,
-            },
-          }),
-        );
-        if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
-        loadVersion.current += 1;
-        setTasks((cur) => cur.map((t) => (t.key === taskKey ? { ...t, state: nextState, done: nextDone } : t)));
-        emitWebToast(nextDone ? `Completed “${target.title}”` : `Reopened “${target.title}”`);
-      } catch (err) {
-        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
-          const msg = presentError(err).headline;
-          setError(msg);
-          emitWebToast({ message: msg, tone: "error" });
-        }
-      } finally {
-        writeInProgress.current = false;
-        if (mountedRef.current) setTogglingKey((cur) => (cur === taskKey ? null : cur));
-      }
-    },
-    [tasks, workspace],
-  );
-
   const handleQuickPatchTask = useCallback(
     async (
       task: WorkspaceTaskItem,
@@ -611,28 +581,6 @@ export function TasksView({
     [handleQuickPatchTask],
   );
 
-  const handleBulkSubtasks = useCallback(
-    async (task: WorkspaceTaskItem, nextDone: boolean) => {
-      await handleQuickPatchTask(
-        task,
-        (content) => {
-          let patched = setAllMarkdownSubtasksInContent(content, nextDone);
-          if (nextDone) {
-            patched = patchFrontmatterField(patched, "status", "done");
-            patched = patchFrontmatterField(patched, "state", "done");
-          } else if (isTaskDone(task.state)) {
-            patched = patchFrontmatterField(patched, "status", "open");
-            patched = patchFrontmatterField(patched, "state", "open");
-          }
-          return patched;
-        },
-        `${nextDone ? "Complete" : "Reset"} all subtasks on ${task.title.slice(0, 100)}`,
-        nextDone ? `Marked all subtasks done on “${task.title}”` : `Reset subtasks on “${task.title}”`,
-      );
-    },
-    [handleQuickPatchTask],
-  );
-
   const handleAddSubtask = useCallback(
     async (e: FormEvent, task: WorkspaceTaskItem) => {
       e.preventDefault();
@@ -678,79 +626,169 @@ export function TasksView({
 
   const handleInlineStatusChange = useCallback(
     async (task: WorkspaceTaskItem, nextStatus: string) => {
-      const label = TASK_STATUS_OPTIONS.find((o) => o.value === nextStatus)?.label ?? nextStatus;
-      await handleQuickPatchTask(
-        task,
-        (content) => {
-          let patched = patchFrontmatterField(content, "status", nextStatus);
-          patched = patchFrontmatterField(patched, "state", nextStatus);
-          patched = patchFrontmatterField(patched, "updated", new Date().toISOString());
-          return patched;
-        },
-        `Set status ${nextStatus} on ${task.title.slice(0, 100)}`,
-        `Status updated to ${label}`,
-      );
-    },
-    [handleQuickPatchTask],
-  );
-
-  const handleBatchToggleGroup = useCallback(
-    async (sectionKey: string, groupTasks: WorkspaceTaskItem[], nextDone: boolean) => {
-      if (writeInProgress.current) return;
-      const targets = groupTasks.filter((t) => t.workspaceWritable && isTaskDone(t.state) !== nextDone);
-      if (targets.length === 0) return;
+      if (!task.workspaceWritable || writeInProgress.current) return;
       const reqWorkspace = workspace;
-      const nextState = nextDone ? "done" : "open";
+      const targetSlug = task.workspaceSlug;
+      const prevState = task.state;
+      const prevDone = task.done;
+      const nextDone = isTaskDone(nextStatus);
+      const label = BOARD_STATUS_LABELS[nextStatus] ?? nextStatus;
+
       writeInProgress.current = true;
-      setBatchBusyGroupKey(sectionKey);
+      setTogglingKey(task.key);
       setError(null);
-      let changedCount = 0;
+      // Optimistically move card / update status right away; roll back on error.
+      setTasks((cur) => cur.map((item) => (item.key === task.key ? { ...item, state: nextStatus, done: nextDone } : item)));
+
       try {
-        for (const task of targets) {
-          if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) break;
-          const targetSlug = task.workspaceSlug;
-          const doc = targetSlug
-            ? await readWorkspaceDocument(task.path, { slug: targetSlug })
-            : await readWorkspaceDocument(task.path);
-          let patched = patchFrontmatterField(doc.content, "status", nextState);
-          patched = patchFrontmatterField(patched, "state", nextState);
-          patched = patchFrontmatterField(patched, "updated", new Date().toISOString());
-          await saveWorkspaceDocument({
-            path: task.path,
-            ...(targetSlug ? { slug: targetSlug } : {}),
-            content: patched,
-            expected_sha256: doc.sha256,
-            commit: false,
-            commit_message: `${nextDone ? "Complete" : "Reopen"} task ${task.title}`,
-          });
-          changedCount += 1;
-          if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
-            setTasks((cur) => cur.map((t) => (t.key === task.key ? { ...t, state: nextState, done: nextDone } : t)));
-          }
-        }
-        if (changedCount > 0) {
+        const doc = targetSlug
+          ? await readWorkspaceDocument(task.path, { slug: targetSlug })
+          : await readWorkspaceDocument(task.path);
+        let patched = patchFrontmatterField(doc.content, "status", nextStatus);
+        patched = patchFrontmatterField(patched, "state", nextStatus);
+        patched = patchFrontmatterField(patched, "updated", new Date().toISOString());
+        await saveWorkspaceDocument({
+          path: task.path,
+          ...(targetSlug ? { slug: targetSlug } : {}),
+          content: patched,
+          expected_sha256: doc.sha256,
+          commit: false,
+          commit_message: `Set status ${nextStatus} on ${task.title.slice(0, 100)}`,
+        });
+        window.dispatchEvent(
+          new CustomEvent("tina:tasks-changed", {
+            detail: {
+              source: "tasks-view",
+              path: task.path,
+              workspace: targetSlug || "personal",
+              done: nextDone,
+            },
+          }),
+        );
+        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
           loadVersion.current += 1;
-          window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
-          if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
-            emitWebToast(
-              nextDone
-                ? `Completed ${changedCount} ${changedCount === 1 ? "task" : "tasks"}`
-                : `Reopened ${changedCount} ${changedCount === 1 ? "task" : "tasks"}`,
-            );
-          }
+          emitWebToast(`Moved to ${label}`);
         }
       } catch (err) {
         if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          setTasks((cur) => cur.map((item) => (item.key === task.key ? { ...item, state: prevState, done: prevDone } : item)));
           const msg = presentError(err).headline;
           setError(msg);
           emitWebToast({ message: msg, tone: "error" });
         }
       } finally {
         writeInProgress.current = false;
-        if (mountedRef.current) setBatchBusyGroupKey((cur) => (cur === sectionKey ? null : cur));
+        if (mountedRef.current) setTogglingKey((cur) => (cur === task.key ? null : cur));
       }
     },
     [workspace],
+  );
+
+  const handleToggleStar = useCallback(
+    async (task: WorkspaceTaskItem) => {
+      if (!task.workspaceWritable || writeInProgress.current) return;
+      const reqWorkspace = workspace;
+      const targetSlug = task.workspaceSlug;
+      const prevStarred = Boolean(task.starred);
+      const nextStarred = !prevStarred;
+      writeInProgress.current = true;
+      setTogglingKey(task.key);
+      setError(null);
+      setTasks((cur) => cur.map((item) => (item.key === task.key ? { ...item, starred: nextStarred } : item)));
+      try {
+        const doc = targetSlug
+          ? await readWorkspaceDocument(task.path, { slug: targetSlug })
+          : await readWorkspaceDocument(task.path);
+        let patched = patchFrontmatterField(doc.content, "starred", nextStarred ? "true" : "");
+        patched = patchFrontmatterField(patched, "updated", new Date().toISOString());
+        await saveWorkspaceDocument({
+          path: task.path,
+          ...(targetSlug ? { slug: targetSlug } : {}),
+          content: patched,
+          expected_sha256: doc.sha256,
+          commit: false,
+          commit_message: `${nextStarred ? "Star" : "Unstar"} task ${task.title.slice(0, 100)}`,
+        });
+        window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
+        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          loadVersion.current += 1;
+          emitWebToast(nextStarred ? "Added to favorites" : "Removed from favorites");
+        }
+      } catch (err) {
+        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          setTasks((cur) => cur.map((item) => (item.key === task.key ? { ...item, starred: prevStarred } : item)));
+          const msg = presentError(err).headline;
+          setError(msg);
+          emitWebToast({ message: msg, tone: "error" });
+        }
+      } finally {
+        writeInProgress.current = false;
+        if (mountedRef.current) setTogglingKey((cur) => (cur === task.key ? null : cur));
+      }
+    },
+    [workspace],
+  );
+
+  const handleSetWipLimit = useCallback((colId: BoardColumnId, limit: number | null) => {
+    setWipLimits((cur) => {
+      const next = { ...cur, [colId]: limit };
+      try {
+        window.localStorage.setItem(TASK_WIP_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        /* ignore storage errors */
+      }
+      return next;
+    });
+  }, []);
+
+  const changeBoardSwimlane = useCallback((next: BoardSwimlaneMode) => {
+    setBoardSwimlane(next);
+    try {
+      window.localStorage.setItem(TASK_SWIMLANE_STORAGE_KEY, next);
+    } catch {
+      /* ignore storage errors */
+    }
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (next === "none") url.searchParams.delete("swimlane");
+      else url.searchParams.set("swimlane", next);
+      if (url.href !== window.location.href) {
+        window.history.replaceState(window.history.state, "", url);
+      }
+    }
+  }, []);
+
+  const handleInlineDueChange = useCallback(
+    async (task: WorkspaceTaskItem, nextDue: string): Promise<boolean> => {
+      return handleQuickPatchTask(
+        task,
+        (content) => {
+          let patched = patchFrontmatterField(content, "due", nextDue);
+          patched = patchFrontmatterField(patched, "updated", new Date().toISOString());
+          return patched;
+        },
+        `Set due date on ${task.title.slice(0, 100)}`,
+        nextDue ? `Due date set to ${nextDue}` : "Due date cleared",
+      );
+    },
+    [handleQuickPatchTask],
+  );
+
+  const handleInlineAssigneeChange = useCallback(
+    async (task: WorkspaceTaskItem, nextAssignee: string): Promise<boolean> => {
+      return handleQuickPatchTask(
+        task,
+        (content) => {
+          let patched = patchFrontmatterField(content, "assignee", nextAssignee);
+          patched = patchFrontmatterField(patched, "assignee_label", "");
+          patched = patchFrontmatterField(patched, "updated", new Date().toISOString());
+          return patched;
+        },
+        `Set assignee on ${task.title.slice(0, 100)}`,
+        nextAssignee ? `Assigned to ${nextAssignee}` : "Assignee cleared",
+      );
+    },
+    [handleQuickPatchTask],
   );
 
   const handleConfirmDraft = useCallback(
@@ -758,9 +796,12 @@ export function TasksView({
       if (!task.workspaceWritable || writeInProgress.current) return;
       const reqWorkspace = workspace;
       const targetSlug = task.workspaceSlug;
+      const prevState = task.state;
+      const prevDone = task.done;
       writeInProgress.current = true;
       setTogglingKey(task.key);
       setError(null);
+      setTasks((cur) => cur.map((t) => (t.key === task.key ? { ...t, state: "open", done: false } : t)));
       try {
         const doc = targetSlug
           ? await readWorkspaceDocument(task.path, { slug: targetSlug })
@@ -779,10 +820,10 @@ export function TasksView({
         window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
         if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
         loadVersion.current += 1;
-        setTasks((cur) => cur.map((t) => (t.key === task.key ? { ...t, state: "open", done: false } : t)));
         emitWebToast({ message: `Confirmed “${task.title}”`, tone: "success" });
       } catch (err) {
         if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          setTasks((cur) => cur.map((t) => (t.key === task.key ? { ...t, state: prevState, done: prevDone } : t)));
           const msg = presentError(err).headline;
           setError(msg);
           emitWebToast({ message: msg, tone: "error" });
@@ -814,6 +855,7 @@ export function TasksView({
         assignee: newAssignee,
         due: newDue,
         priority: newPriority,
+        state: newState,
         note: newNote,
       });
       await saveWorkspaceDocument({
@@ -840,6 +882,7 @@ export function TasksView({
       setNewAssignee("");
       setNewDue("");
       setNewPriority("");
+      setNewState("open");
       setNewNote("");
       emitWebToast({ message: `Created “${created.title}”`, tone: "success" });
     } catch (err) {
@@ -862,7 +905,7 @@ export function TasksView({
     setEditDue(task.due ?? "");
     setEditPriority(task.priority ?? "");
     setEditState(task.state || "open");
-    setEditBody(task.body ?? "");
+    setEditBody(stripMarkdownCommentsSection(task.body ?? ""));
   };
 
   const handleSaveEdit = async (e: FormEvent, task: WorkspaceTaskItem) => {
@@ -878,13 +921,19 @@ export function TasksView({
       const doc = targetSlug
         ? await readWorkspaceDocument(task.path, { slug: targetSlug })
         : await readWorkspaceDocument(task.path);
+      const docBody = doc.content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+      const preservedComments = extractCommentsSection(docBody);
+      const cleanNoteBody = stripMarkdownCommentsSection(editBody);
+      const mergedBody = preservedComments
+        ? (cleanNoteBody ? `${cleanNoteBody}\n\n${preservedComments}` : preservedComments)
+        : cleanNoteBody;
       const patched = applyTaskDocumentEdits(doc.content, {
         title: cleanTitle,
         state: editState,
         assignee: editAssignee,
         due: editDue,
         priority: editPriority,
-        body: editBody,
+        body: mergedBody,
       });
       await saveWorkspaceDocument({
         path: task.path,
@@ -955,11 +1004,18 @@ export function TasksView({
       );
       if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
       loadVersion.current += 1;
-      setTasks((cur) => {
-        const next = cur.filter((item) => item.key !== task.key);
-        setSelectedKey((sel) => (sel === task.key ? next[0]?.key ?? null : sel));
-        return next;
-      });
+      setTasks((cur) => cur.filter((item) => item.key !== task.key));
+      if (selectedKey === task.key) {
+        setSelectedKey(null);
+        setDrawerOpen(false);
+        if (typeof window !== "undefined") {
+          const url = new URL(window.location.href);
+          url.searchParams.delete("task");
+          if (url.href !== window.location.href) {
+            window.history.replaceState(window.history.state, "", url);
+          }
+        }
+      }
       setConfirmDeleteKey(null);
       setEditingKey((cur) => (cur === task.key ? null : cur));
       emitWebToast(
@@ -1020,17 +1076,34 @@ export function TasksView({
     [currentUserEmail, currentUserName, hasCurrentUser, tasks],
   );
 
-  const doneCount = useMemo(() => tasks.filter((t) => isTaskDone(t.state)).length, [tasks]);
-  const openCount = tasks.length - doneCount;
-  const countsAvailable = tasks.length > 0 || (!loading && !error);
+  const overdueCount = useMemo(
+    () => tasks.filter((t) => !isTaskDone(t.state) && classifyTaskDueBucket(t.due) === "overdue").length,
+    [tasks],
+  );
+  const highPriorityCount = useMemo(
+    () => tasks.filter((t) => !isTaskDone(t.state) && isTaskHighPriority(t.priority)).length,
+    [tasks],
+  );
+  const starredCount = useMemo(
+    () => tasks.filter((t) => Boolean(t.starred)).length,
+    [tasks],
+  );
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return tasks.filter((t) => {
+    const filtered = tasks.filter((t) => {
       const done = isTaskDone(t.state);
-      if (filter === "open" && done) return false;
-      if (filter === "done" && !done) return false;
       if (assignedToMe && !matchesAssignedToMe(t.assignee, currentUserName, currentUserEmail)) return false;
+      if (overdueOnly && (done || classifyTaskDueBucket(t.due) !== "overdue")) return false;
+      if (priorityFilter === "high+" && !isTaskHighPriority(t.priority)) return false;
+      if (
+        priorityFilter !== "all"
+        && priorityFilter !== "high+"
+        && t.priority.trim().toLowerCase() !== priorityFilter
+      ) {
+        return false;
+      }
+      if (starredOnly && !t.starred) return false;
       if (meetingFilter === "from-meetings" && !t.meetingId) return false;
       if (meetingFilter === "standalone" && t.meetingId) return false;
       if (meetingFilter.startsWith("meeting:") && t.meetingId !== meetingFilter.slice("meeting:".length)) return false;
@@ -1039,146 +1112,306 @@ export function TasksView({
         .toLowerCase()
         .includes(q);
     });
-  }, [assignedToMe, currentUserEmail, currentUserName, filter, meetingFilter, query, tasks]);
+    return sortWorkspaceTasks(filtered, sortBy);
+  }, [assignedToMe, currentUserEmail, currentUserName, meetingFilter, overdueOnly, priorityFilter, query, sortBy, starredOnly, tasks]);
 
-  const groupedSections = useMemo(() => groupWorkspaceTasks(visible, groupBy), [groupBy, visible]);
+  const handleSubmitComment = useCallback(
+    async (task: WorkspaceTaskItem, rawText: string): Promise<boolean> => {
+      const text = rawText.trim();
+      if (!text || !task.workspaceWritable || commentBusy || writeInProgress.current) return false;
+      const author = (currentUserName || currentUserEmail || "You").trim();
+      setCommentBusy(true);
+      try {
+        return await handleQuickPatchTask(
+          task,
+          (content) => appendMarkdownCommentInContent(content, { author, text }),
+          `Add comment on ${task.title.slice(0, 100)}`,
+          "Comment added",
+        );
+      } finally {
+        if (mountedRef.current) setCommentBusy(false);
+      }
+    },
+    [commentBusy, currentUserEmail, currentUserName, handleQuickPatchTask],
+  );
 
-  const selected = visible.find((t) => t.key === selectedKey) ?? visible[0] ?? null;
-  const isEditingSelected = Boolean(selected && editingKey === selected.key);
-  const selectedSubtasks = useMemo(() => (selected ? parseMarkdownSubtasks(selected.body) : []), [selected]);
-  const selectedRemainingBody = useMemo(
-    () => (selected ? stripMarkdownSubtaskLines(selected.body) : ""),
-    [selected],
+  const handleUpdateComment = useCallback(
+    async (task: WorkspaceTaskItem, commentIndex: number, rawText: string): Promise<boolean> => {
+      const text = rawText.trim();
+      if (!text || !task.workspaceWritable || commentBusy || writeInProgress.current) return false;
+      setCommentBusy(true);
+      try {
+        return await handleQuickPatchTask(
+          task,
+          (content) => updateMarkdownCommentInContent(content, commentIndex, text),
+          `Edit comment on ${task.title.slice(0, 100)}`,
+          "Comment updated",
+        );
+      } finally {
+        if (mountedRef.current) setCommentBusy(false);
+      }
+    },
+    [commentBusy, handleQuickPatchTask],
   );
-  const selectedPeople = useMemo<PinTaskPerson[]>(
-    () => (selected ? extractTaskAssignees(selected.assignee).map((name) => ({ name })) : []),
-    [selected],
+
+  const handleDeleteComment = useCallback(
+    async (task: WorkspaceTaskItem, commentIndex: number): Promise<boolean> => {
+      if (!task.workspaceWritable || commentBusy || writeInProgress.current) return false;
+      setCommentBusy(true);
+      try {
+        return await handleQuickPatchTask(
+          task,
+          (content) => deleteMarkdownCommentInContent(content, commentIndex),
+          `Delete comment on ${task.title.slice(0, 100)}`,
+          "Comment deleted",
+        );
+      } finally {
+        if (mountedRef.current) setCommentBusy(false);
+      }
+    },
+    [commentBusy, handleQuickPatchTask],
   );
-  const selectedExtraProperties = useMemo<PinTaskPropertyRow[]>(() => {
-    if (!selected) return [];
-    const rows: PinTaskPropertyRow[] = [
-      {
-        key: "workspace",
-        label: "Workspace",
-        icon: <WebIcon name="layers" size={14} />,
-        value: selected.workspaceLabel,
-      },
-    ];
-    if (selected.due) {
-      rows.push({
-        key: "due",
-        label: "Due",
-        icon: <WebIcon name="calendar" size={14} />,
-        value: selected.due,
-      });
+
+  const handleCopyTaskLink = useCallback(async (task: WorkspaceTaskItem): Promise<boolean> => {
+    if (typeof window === "undefined") return false;
+    const url = new URL(window.location.href);
+    url.searchParams.set("nav", "tasks");
+    url.searchParams.delete("view");
+    url.searchParams.set("task", task.key);
+    try {
+      await navigator.clipboard.writeText(url.toString());
+      emitWebToast("Task link copied");
+      return true;
+    } catch {
+      emitWebToast({ message: "Could not copy link", tone: "error" });
+      return false;
     }
-    if (selectedPeople.length === 0) {
-      rows.push({
-        key: "assignee",
-        label: "Assignee",
-        icon: <WebIcon name="user" size={14} />,
-        value: "Unassigned",
-      });
+  }, []);
+
+  const setTaskInUrl = useCallback((taskKey: string | null) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (taskKey) url.searchParams.set("task", taskKey);
+    else url.searchParams.delete("task");
+    if (url.href !== window.location.href) {
+      window.history.replaceState(window.history.state, "", url);
     }
-    return rows;
-  }, [selected, selectedPeople.length]);
+  }, []);
 
   useEffect(() => {
-    setNewSubtaskDraft("");
-  }, [selected?.key]);
-  const isFiltered =
-    Boolean(query.trim()) || filter !== "all" || assignedToMe || meetingFilter !== "all" || workspace !== "all";
+    if (!openMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && menuGroupRef.current?.contains(target)) return;
+      setOpenMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      const prev = openMenu;
+      setOpenMenu(null);
+      if (prev === "lanes") lanesBtnRef.current?.focus({ preventScroll: true });
+      else if (prev === "sort") sortBtnRef.current?.focus({ preventScroll: true });
+      else if (prev === "filter") filterBtnRef.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenu]);
 
-  const changeFilter = (next: typeof filter) => {
-    setFilter(next);
-    setShowTaskOnMobile(false);
-    const url = new URL(window.location.href);
-    if (next === "all") url.searchParams.delete("taskStatus");
-    else url.searchParams.set("taskStatus", next);
-    if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url);
-  };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || drawerOpen || editingKey || openMenu || creatingOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+        return;
+      }
+      if (e.key === "/") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key.toLowerCase() === "n" && canCreateInScope) {
+        e.preventDefault();
+        setNewState("open");
+        setCreatingOpen(true);
+        setError(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canCreateInScope, creatingOpen, drawerOpen, editingKey, openMenu]);
 
-  const changeWorkspace = (nextWs: string) => {
-    loadVersion.current += 1;
-    setTasks([]);
-    setSelectedKey(null);
+  const openBoardDrawer = useCallback((task: WorkspaceTaskItem, trigger?: HTMLButtonElement | null) => {
+    if (trigger) selectedButtonRef.current = trigger;
+    setSelectedKey(task.key);
     setEditingKey(null);
     setConfirmDeleteKey(null);
-    setMeetingFilter("all");
-    setShowTaskOnMobile(false);
-    setError(null);
-    setPartialError(null);
-    setLoading(true);
-    setWorkspace(nextWs);
-    if (nextWs !== "all" && groupBy === "workspace") {
-      setGroupBy("list");
-    }
-    const url = new URL(window.location.href);
-    if (nextWs === "all") url.searchParams.delete("ws");
-    else if (nextWs === "") url.searchParams.set("ws", "personal");
-    else url.searchParams.set("ws", nextWs);
-    if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url);
-  };
+    setDrawerOpen(true);
+    setTaskInUrl(task.key);
+  }, [setTaskInUrl]);
 
-  const selectedScopeEntry = workspace !== "all" ? activeTargets[0] : undefined;
-  const draftPromptTarget =
-    selectedScopeEntry?.slug
-      ? `${selectedScopeEntry.kind === "shared" ? "shared " : ""}workspace "${selectedScopeEntry.slug}"`
-      : "my primary workspace";
+  const closeBoardDrawer = useCallback(() => {
+    setDrawerOpen(false);
+    setEditingKey(null);
+    setConfirmDeleteKey(null);
+    setTaskInUrl(null);
+    window.requestAnimationFrame(() => selectedButtonRef.current?.focus({ preventScroll: true }));
+  }, [setTaskInUrl]);
 
-  const groupModes: Array<{ id: TaskGroupMode; label: string }> = [
-    { id: "list", label: "List" },
-    ...(showWorkspaceBadges ? [{ id: "workspace" as const, label: "By workspace" }] : []),
-    { id: "meeting", label: "By meeting" },
-    { id: "due", label: "By due" },
-  ];
+  const handleMoveTaskToWorkspace = useCallback(
+    async (
+      task: WorkspaceTaskItem,
+      targetWorkspaceValue: string,
+      nextStatus?: BoardColumnId,
+    ): Promise<boolean> => {
+      if (!task.workspaceWritable || writeInProgress.current) return false;
+      const targetEntry = writableWorkspaces.find((entry) => entry.value === targetWorkspaceValue);
+      if (!targetEntry || !targetEntry.writable) {
+        emitWebToast({ message: "Choose a writable destination workspace.", tone: "error" });
+        return false;
+      }
 
-  const workspaceSelectOptions = useMemo<SelectOption[]>(
-    () => [
-      {
-        value: "all",
-        label: hasMultipleWorkspaces ? `All workspaces (${workspaceCatalog.length})` : "All workspaces",
-      },
-      ...workspaceCatalog.map((entry) => ({
-        value: entry.value,
-        label: entry.label,
-      })),
-    ],
-    [hasMultipleWorkspaces, workspaceCatalog],
-  );
+      const sourceSlug = task.workspaceSlug;
+      const sourceWsValue = sourceSlug ?? "";
+      if (sourceWsValue === targetEntry.value) {
+        if (nextStatus && taskBoardColumn(task.state) !== nextStatus) {
+          await handleInlineStatusChange(task, nextStatus);
+        }
+        return true;
+      }
 
-  const sourceSelectOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: "all", label: "All sources" },
-      ...(meetingOptions.length > 0
-        ? [
-            {
-              value: "from-meetings",
-              label: `From meetings (${meetingOptions.reduce((sum, m) => sum + m.count, 0)})`,
+      const reqWorkspace = workspace;
+      writeInProgress.current = true;
+      setTogglingKey(task.key);
+      setError(null);
+
+      try {
+        const doc = sourceSlug
+          ? await readWorkspaceDocument(task.path, { slug: sourceSlug })
+          : await readWorkspaceDocument(task.path);
+
+        let nextContent = doc.content;
+        if (nextStatus && taskBoardColumn(task.state) !== nextStatus) {
+          nextContent = patchFrontmatterField(nextContent, "status", nextStatus);
+          nextContent = patchFrontmatterField(nextContent, "state", nextStatus);
+        }
+        nextContent = patchFrontmatterField(nextContent, "updated", new Date().toISOString());
+
+        let saved: { sha256: string; commit: string | null; commit_error: string | null };
+        try {
+          saved = await saveWorkspaceDocument({
+            path: task.path,
+            ...(targetEntry.slug ? { slug: targetEntry.slug } : {}),
+            content: nextContent,
+            expected_sha256: null,
+            commit: false,
+            commit_message: `Move task ${task.title.slice(0, 100)} to ${targetEntry.label}`,
+          });
+        } catch (saveErr) {
+          const msg =
+            saveErr instanceof ApiError && saveErr.status === 409
+              ? `A task with the same file already exists in ${targetEntry.label}.`
+              : presentError(saveErr).headline;
+          if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+            setError(msg);
+            emitWebToast({ message: msg, tone: "error" });
+          }
+          return false;
+        }
+
+        try {
+          await deleteWorkspaceDocument({
+            path: task.path,
+            expected_sha256: doc.sha256,
+            ...(sourceSlug ? { slug: sourceSlug } : {}),
+          });
+        } catch (delErr) {
+          let rolledBack = false;
+          try {
+            await deleteWorkspaceDocument({
+              path: task.path,
+              expected_sha256: saved.sha256,
+              ...(targetEntry.slug ? { slug: targetEntry.slug } : {}),
+            });
+            rolledBack = true;
+          } catch {
+            rolledBack = false;
+          }
+          const baseMsg = presentError(delErr).headline;
+          const msg = rolledBack
+            ? `Could not move task from ${task.workspaceLabel}: ${baseMsg}`
+            : `Copied to ${targetEntry.label}, but failed to remove original from ${task.workspaceLabel}. Reload and delete the duplicate. (${baseMsg})`;
+          if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+            setError(msg);
+            emitWebToast({ message: msg, tone: "error" });
+          }
+          return false;
+        }
+
+        const movedTask = parseWorkspaceTaskFile(task.path, nextContent, meetingsByIdRef.current, {
+          slug: targetEntry.slug,
+          label: targetEntry.label,
+          kind: targetEntry.kind,
+          writable: targetEntry.writable,
+        });
+
+        window.dispatchEvent(
+          new CustomEvent("tina:tasks-changed", {
+            detail: {
+              source: "tasks-view",
+              path: task.path,
+              workspace: targetEntry.slug || "personal",
+              movedFrom: sourceSlug || "personal",
+              done: movedTask.done,
             },
-          ]
-        : []),
-      { value: "standalone", label: "Standalone tasks" },
-    ],
-    [meetingOptions],
+          }),
+        );
+
+        if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return true;
+        loadVersion.current += 1;
+
+        if (reqWorkspace === "all") {
+          setTasks((cur) => cur.map((item) => (item.key === task.key ? movedTask : item)));
+          if (selectedKey === task.key) {
+            setSelectedKey(movedTask.key);
+            if (drawerOpen) setTaskInUrl(movedTask.key);
+          }
+        } else {
+          setTasks((cur) => {
+            const next = cur.filter((item) => item.key !== task.key);
+            setSelectedKey((sel) => (sel === task.key ? next[0]?.key ?? null : sel));
+            return next;
+          });
+          if (drawerOpen && selectedKey === task.key) {
+            setDrawerOpen(false);
+            setTaskInUrl(null);
+          }
+        }
+
+        setEditingKey((cur) => (cur === task.key ? null : cur));
+        setConfirmDeleteKey((cur) => (cur === task.key ? null : cur));
+        emitWebToast({ message: `Moved “${task.title}” to ${targetEntry.label}`, tone: "success" });
+        return true;
+      } catch (err) {
+        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          const msg = presentError(err).headline;
+          setError(msg);
+          emitWebToast({ message: msg, tone: "error" });
+        }
+        return false;
+      } finally {
+        writeInProgress.current = false;
+        if (mountedRef.current) setTogglingKey((cur) => (cur === task.key ? null : cur));
+      }
+    },
+    [drawerOpen, handleInlineStatusChange, selectedKey, setTaskInUrl, workspace, writableWorkspaces],
   );
 
-  const sourceSelectGroups = useMemo<SelectOptionGroup[] | undefined>(
-    () =>
-      meetingOptions.length > 0
-        ? [
-            {
-              label: "Meetings",
-              options: meetingOptions.map((opt) => ({
-                value: `meeting:${opt.id}`,
-                label: `${opt.title} (${opt.count})`,
-              })),
-            },
-          ]
-        : undefined,
-    [meetingOptions],
-  );
-
+  const selected = tasks.find((t) => t.key === selectedKey) ?? null;
+  const isEditingSelected = Boolean(selected && editingKey === selected.key);
   const writableWorkspaceSelectOptions = useMemo<SelectOption[]>(
     () =>
       writableWorkspaces.map((entry) => ({
@@ -1188,13 +1421,100 @@ export function TasksView({
     [writableWorkspaces],
   );
 
-  const rowCheckLabel = (task: WorkspaceTaskItem): string => {
-    const verb = isTaskDone(task.state) ? "open" : "done";
-    if (workspace === "all" && task.workspaceSlug) {
-      return `Mark "${task.title}" in ${task.workspaceLabel} as ${verb}`;
-    }
-    return `Mark "${task.title}" as ${verb}`;
+  useEffect(() => {
+    setNewSubtaskDraft("");
+  }, [selected?.key]);
+
+  const activeFilterCount =
+    (assignedToMe ? 1 : 0) +
+    (overdueOnly ? 1 : 0) +
+    (starredOnly ? 1 : 0) +
+    (priorityFilter !== "all" ? 1 : 0) +
+    (meetingFilter !== "all" ? 1 : 0) +
+    (workspace !== "all" ? 1 : 0);
+
+  const isFiltered = Boolean(query.trim()) || activeFilterCount > 0;
+  const hasActiveControls = activeFilterCount > 0 || sortBy !== "default" || boardSwimlane !== "none";
+
+  const resetMenuFilters = () => {
+    setAssignedToMe(false);
+    setOverdueOnly(false);
+    setPriorityFilter("all");
+    setStarredOnly(false);
+    setMeetingFilter("all");
+    if (workspace !== "all") changeWorkspace("all");
   };
+
+  const clearAllFilters = () => {
+    setQuery("");
+    resetMenuFilters();
+    setSortBy("default");
+    if (boardSwimlane !== "none") changeBoardSwimlane("none");
+  };
+
+  const changeWorkspace = (nextWs: string) => {
+    loadVersion.current += 1;
+    setTasks([]);
+    setSelectedKey(null);
+    setDrawerOpen(false);
+    setTaskInUrl(null);
+    setEditingKey(null);
+    setConfirmDeleteKey(null);
+    setMeetingFilter("all");
+    setOpenMenu(null);
+    setError(null);
+    setPartialError(null);
+    setLoading(true);
+    setWorkspace(nextWs);
+    if (nextWs !== "all" && boardSwimlane === "workspace") {
+      changeBoardSwimlane("none");
+    }
+    const url = new URL(window.location.href);
+    if (nextWs === "all") url.searchParams.delete("ws");
+    else if (nextWs === "") url.searchParams.set("ws", "personal");
+    else url.searchParams.set("ws", nextWs);
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url);
+  };
+
+  const selectedScopeEntry = workspace !== "all" ? activeTargets[0] : undefined;
+  const createTargetEntry =
+    workspace !== "all"
+      ? activeTargets.find((entry) => entry.writable)
+      : writableWorkspaces.find((entry) => entry.value === createTargetWs) ?? writableWorkspaces[0];
+  const createWorkspaceLabel = createTargetEntry?.label ?? "My workspace";
+  const activeWorkspaceLabel = selectedScopeEntry?.label ?? workspace;
+  const draftPromptTarget =
+    selectedScopeEntry?.slug
+      ? `${selectedScopeEntry.kind === "shared" ? "shared " : ""}workspace "${selectedScopeEntry.slug}"`
+      : "my primary workspace";
+
+  const meetingTasksTotal = useMemo(
+    () => meetingOptions.reduce((sum, m) => sum + m.count, 0),
+    [meetingOptions],
+  );
+
+  const activeSourceLabel = useMemo(() => {
+    if (meetingFilter === "from-meetings") return "From meetings";
+    if (meetingFilter === "standalone") return "Standalone";
+    if (meetingFilter.startsWith("meeting:")) {
+      const id = meetingFilter.slice("meeting:".length);
+      return meetingOptions.find((m) => m.id === id)?.title ?? `Meeting #${id}`;
+    }
+    return "";
+  }, [meetingFilter, meetingOptions]);
+
+  const activePriorityLabel =
+    PRIORITY_FILTER_OPTIONS.find((p) => p.value === priorityFilter)?.label ?? "";
+  const activeSortLabel =
+    SORT_MENU_OPTIONS.find((s) => s.value === sortBy)?.label ?? "";
+  const laneOptions = useMemo<Array<{ id: BoardSwimlaneMode; label: string }>>(
+    () => [
+      { id: "none", label: "No lanes" },
+      ...(showWorkspaceBadges ? [{ id: "workspace" as const, label: "By workspace" }] : []),
+      { id: "meeting", label: "By meeting" },
+    ],
+    [showWorkspaceBadges],
+  );
 
   return (
     <div className={`tina-web-view-scroll ${styles.scroll}`}>
@@ -1209,19 +1529,6 @@ export function TasksView({
             </p>
           </div>
           <div className={styles.headerActions}>
-            <button
-              type="button"
-              className="tina-web-btn-primary"
-              disabled={!canCreateInScope || creatingBusy}
-              aria-expanded={creatingOpen}
-              onClick={() => {
-                setCreatingOpen((open) => !open);
-                setError(null);
-              }}
-            >
-              <WebIcon name="plus" size={16} />
-              <span>New task</span>
-            </button>
             <button
               type="button"
               className={styles.tinaAiDraftBtn}
@@ -1247,46 +1554,349 @@ export function TasksView({
 
         <div className={styles.toolbar}>
           <div className={styles.scope}>
-            <Select
-              label="Workspace"
-              size="md"
-              fieldClassName={`tina-web-field ${styles.workspaceField}`}
-              className={styles.workspaceTrigger}
-              value={workspace}
-              disabled={!!togglingKey || creatingBusy || savingEdit || !!deletingKey}
-              onValueChange={changeWorkspace}
-              options={workspaceSelectOptions}
-            />
+            <button
+              type="button"
+              className={`tina-web-btn-primary ${styles.newTicketBtn}`}
+              disabled={!canCreateInScope || creatingBusy}
+              aria-haspopup="dialog"
+              aria-expanded={creatingOpen}
+              onClick={() => {
+                setNewState("open");
+                setOpenMenu(null);
+                setCreatingOpen(true);
+                setError(null);
+              }}
+            >
+              <WebIcon name="plus" size={16} />
+              <span>New Ticket</span>
+            </button>
             {scopeReadOnly && <span className={styles.readOnly}><WebIcon name="eye" size={14} />Read only</span>}
           </div>
+
           <div className={styles.filters}>
-            <LucianSlidingTabs
-              ariaLabel="Task status filter"
-              value={filter}
-              onChange={changeFilter}
-              tabs={[
-                { id: "all", label: "All", count: countsAvailable ? tasks.length : undefined },
-                { id: "open", label: "Open / Draft", count: countsAvailable ? openCount : undefined },
-                { id: "done", label: "Completed", count: countsAvailable ? doneCount : undefined },
-              ]}
-            />
             <div className={styles.search}>
-              <WebIcon name="search" size={16} />
+              <WebIcon name="search" size={15} />
               <input
+                ref={searchInputRef}
                 type="search"
                 className="tina-web-filter-input"
                 value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setShowTaskOnMobile(false);
-                }}
-                placeholder="Search tasks…"
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search tasks… (/)"
                 aria-label="Search tasks"
               />
             </div>
+
+            <div
+              ref={menuGroupRef}
+              className={styles.iconActionGroup}
+              role="group"
+              aria-label="Task organization controls"
+            >
+              <div className={styles.popoverAnchor}>
+                <button
+                  ref={lanesBtnRef}
+                  type="button"
+                  className={styles.iconControlBtn}
+                  aria-label="Board swimlanes"
+                  aria-haspopup="dialog"
+                  aria-expanded={openMenu === "lanes"}
+                  data-active={boardSwimlane !== "none" ? "true" : undefined}
+                  title="Group by swimlanes"
+                  onClick={() => setOpenMenu((cur) => (cur === "lanes" ? null : "lanes"))}
+                >
+                  <Rows3 size={16} strokeWidth={1.85} aria-hidden="true" />
+                  {boardSwimlane !== "none" && <span className={styles.activeDot} aria-hidden="true" />}
+                </button>
+
+                <AnimatePresence>
+                  {openMenu === "lanes" && (
+                    <motion.section
+                      role="dialog"
+                      aria-label="Board swimlanes"
+                      className={styles.popoverMenu}
+                      initial={prefersReduced ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: -4 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -3 }}
+                      transition={{ duration: prefersReduced ? 0 : 0.14, ease: [0.22, 1, 0.36, 1] }}
+                    >
+                      <p className={styles.popoverHeading}>Swimlanes</p>
+                      {laneOptions.map((opt) => {
+                        const active = boardSwimlane === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            className={styles.popoverItem}
+                            data-active={active ? "true" : undefined}
+                            onClick={() => {
+                              changeBoardSwimlane(opt.id);
+                              setOpenMenu(null);
+                            }}
+                          >
+                            <span className={styles.popoverItemLabel}>{opt.label}</span>
+                            {active && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                          </button>
+                        );
+                      })}
+                    </motion.section>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              <div className={styles.popoverAnchor}>
+                <button
+                  ref={sortBtnRef}
+                  type="button"
+                  className={styles.iconControlBtn}
+                  aria-label="Sort tasks"
+                  aria-haspopup="dialog"
+                  aria-expanded={openMenu === "sort"}
+                  data-active={sortBy !== "default" ? "true" : undefined}
+                  title="Sort tasks"
+                  onClick={() => setOpenMenu((cur) => (cur === "sort" ? null : "sort"))}
+                >
+                  <ArrowDownWideNarrow size={16} strokeWidth={1.85} aria-hidden="true" />
+                  {sortBy !== "default" && <span className={styles.activeDot} aria-hidden="true" />}
+                </button>
+
+                <AnimatePresence>
+                  {openMenu === "sort" && (
+                    <motion.section
+                      role="dialog"
+                      aria-label="Sort tasks"
+                      className={styles.popoverMenu}
+                      initial={prefersReduced ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: -4 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -3 }}
+                      transition={{ duration: prefersReduced ? 0 : 0.14, ease: [0.22, 1, 0.36, 1] }}
+                    >
+                      {SORT_MENU_OPTIONS.map((opt) => {
+                        const active = sortBy === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            aria-pressed={active}
+                            className={styles.popoverItem}
+                            data-active={active ? "true" : undefined}
+                            onClick={() => {
+                              setSortBy(opt.value);
+                              setOpenMenu(null);
+                            }}
+                          >
+                            <span className={styles.popoverItemLabel}>{opt.label}</span>
+                            {active && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                          </button>
+                        );
+                      })}
+                    </motion.section>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              <div className={styles.popoverAnchor}>
+                <button
+                  ref={filterBtnRef}
+                  type="button"
+                  className={styles.iconControlBtn}
+                  aria-label="Filter tasks"
+                  aria-haspopup="dialog"
+                  aria-expanded={openMenu === "filter"}
+                  data-active={activeFilterCount > 0 ? "true" : undefined}
+                  title="Filter tasks"
+                  onClick={() => setOpenMenu((cur) => (cur === "filter" ? null : "filter"))}
+                >
+                  <SlidersHorizontal size={16} strokeWidth={1.85} aria-hidden="true" />
+                  {activeFilterCount > 0 && (
+                    <span className={styles.activeBadge} aria-label={`${activeFilterCount} active filters`}>
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
+
+                <AnimatePresence>
+                  {openMenu === "filter" && (
+                    <motion.section
+                      role="dialog"
+                      aria-label="Filter tasks"
+                      className={`${styles.popoverMenu} ${styles.popoverMenuWide}`}
+                      initial={prefersReduced ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: -4 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -3 }}
+                      transition={{ duration: prefersReduced ? 0 : 0.14, ease: [0.22, 1, 0.36, 1] }}
+                    >
+                      <p className={styles.popoverHeading}>Quick</p>
+                      {hasCurrentUser && (
+                        <button
+                          type="button"
+                          aria-pressed={assignedToMe}
+                          className={styles.popoverItem}
+                          data-active={assignedToMe ? "true" : undefined}
+                          onClick={() => setAssignedToMe((v) => !v)}
+                        >
+                          <span className={styles.popoverItemLabel}>Assigned to me</span>
+                          {assignedToMeCount > 0 && <span className={styles.popoverCount}>{assignedToMeCount}</span>}
+                          {assignedToMe && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-pressed={overdueOnly}
+                        className={styles.popoverItem}
+                        data-active={overdueOnly ? "true" : undefined}
+                        onClick={() => setOverdueOnly((v) => !v)}
+                      >
+                        <span className={styles.popoverItemLabel}>Overdue</span>
+                        {overdueCount > 0 && <span className={styles.popoverCount}>{overdueCount}</span>}
+                        {overdueOnly && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={starredOnly}
+                        className={styles.popoverItem}
+                        data-active={starredOnly ? "true" : undefined}
+                        onClick={() => setStarredOnly((v) => !v)}
+                      >
+                        <Star size={13} strokeWidth={1.85} className={styles.popoverItemIcon} aria-hidden="true" />
+                        <span className={styles.popoverItemLabel}>Starred</span>
+                        {starredCount > 0 && <span className={styles.popoverCount}>{starredCount}</span>}
+                        {starredOnly && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                      </button>
+
+                      <p className={styles.popoverHeading}>Priority</p>
+                      {PRIORITY_FILTER_OPTIONS.map((opt) => {
+                        const active = priorityFilter === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            aria-pressed={active}
+                            className={styles.popoverItem}
+                            data-active={active ? "true" : undefined}
+                            onClick={() => setPriorityFilter(opt.value)}
+                          >
+                            <span className={styles.popoverItemLabel}>{opt.label}</span>
+                            {opt.value === "high+" && highPriorityCount > 0 && (
+                              <span className={styles.popoverCount}>{highPriorityCount}</span>
+                            )}
+                            {active && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                          </button>
+                        );
+                      })}
+
+                      {hasMultipleWorkspaces && (
+                        <>
+                          <p className={styles.popoverHeading}>Workspace</p>
+                          <button
+                            type="button"
+                            aria-pressed={workspace === "all"}
+                            className={styles.popoverItem}
+                            data-active={workspace === "all" ? "true" : undefined}
+                            disabled={!!togglingKey || creatingBusy || savingEdit || !!deletingKey}
+                            onClick={() => changeWorkspace("all")}
+                          >
+                            <span className={styles.popoverItemLabel}>All workspaces</span>
+                            <span className={styles.popoverCount}>{workspaceCatalog.length}</span>
+                            {workspace === "all" && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                          </button>
+                          {workspaceCatalog.map((entry) => {
+                            const active = workspace === entry.value;
+                            return (
+                              <button
+                                key={entry.value || "__personal__"}
+                                type="button"
+                                aria-pressed={active}
+                                className={styles.popoverItem}
+                                data-active={active ? "true" : undefined}
+                                disabled={!!togglingKey || creatingBusy || savingEdit || !!deletingKey}
+                                onClick={() => changeWorkspace(entry.value)}
+                              >
+                                <span className={styles.popoverItemLabel}>{entry.label}</span>
+                                {active && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                              </button>
+                            );
+                          })}
+                        </>
+                      )}
+
+                      <p className={styles.popoverHeading}>Source</p>
+                      <button
+                        type="button"
+                        aria-pressed={meetingFilter === "all"}
+                        className={styles.popoverItem}
+                        data-active={meetingFilter === "all" ? "true" : undefined}
+                        onClick={() => setMeetingFilter("all")}
+                      >
+                        <span className={styles.popoverItemLabel}>All sources</span>
+                        {meetingFilter === "all" && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                      </button>
+                      {meetingOptions.length > 0 && (
+                        <button
+                          type="button"
+                          aria-pressed={meetingFilter === "from-meetings"}
+                          className={styles.popoverItem}
+                          data-active={meetingFilter === "from-meetings" ? "true" : undefined}
+                          onClick={() => setMeetingFilter("from-meetings")}
+                        >
+                          <span className={styles.popoverItemLabel}>From meetings</span>
+                          <span className={styles.popoverCount}>{meetingTasksTotal}</span>
+                          {meetingFilter === "from-meetings" && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-pressed={meetingFilter === "standalone"}
+                        className={styles.popoverItem}
+                        data-active={meetingFilter === "standalone" ? "true" : undefined}
+                        onClick={() => setMeetingFilter("standalone")}
+                      >
+                        <span className={styles.popoverItemLabel}>Standalone tasks</span>
+                        {meetingFilter === "standalone" && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                      </button>
+                      {meetingOptions.map((opt) => {
+                        const value = `meeting:${opt.id}`;
+                        const active = meetingFilter === value;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            className={styles.popoverItem}
+                            data-active={active ? "true" : undefined}
+                            onClick={() => setMeetingFilter(value)}
+                          >
+                            <span className={styles.popoverItemLabel}>{opt.title}</span>
+                            <span className={styles.popoverCount}>{opt.count}</span>
+                            {active && <Check size={14} strokeWidth={2.2} className={styles.popoverCheck} aria-hidden="true" />}
+                          </button>
+                        );
+                      })}
+
+                      {activeFilterCount > 0 && (
+                        <div className={styles.popoverFoot}>
+                          <button
+                            type="button"
+                            className={styles.popoverResetBtn}
+                            onClick={() => {
+                              resetMenuFilters();
+                              setOpenMenu(null);
+                            }}
+                          >
+                            Reset filters
+                          </button>
+                        </div>
+                      )}
+                    </motion.section>
+                  )}
+                </AnimatePresence>
+              </div>
+            </div>
+
             <button
               type="button"
-              className={`tina-web-btn-ghost ${styles.refresh}`}
+              className={styles.iconControlBtn}
               aria-label="Refresh"
               title="Sync meeting action items and refresh tasks"
               disabled={loading || syncingMeetings || !!togglingKey}
@@ -1297,141 +1907,63 @@ export function TasksView({
           </div>
         </div>
 
-        {(tasks.length > 0 || isFiltered) && (
-          <div className={styles.subToolbar} aria-label="Task organization controls">
-            <div className={styles.subFilters}>
-              {hasCurrentUser && (
-                <button
-                  type="button"
-                  className={`${styles.filterChip} ${assignedToMe ? styles.filterChipActive : ""}`}
-                  aria-pressed={assignedToMe}
-                  onClick={() => {
-                    setAssignedToMe((v) => !v);
-                    setShowTaskOnMobile(false);
-                  }}
-                >
+        {hasActiveControls && (
+          <div className={styles.activeFiltersBar} aria-label="Active filters">
+            <div className={styles.activeFiltersList}>
+              {assignedToMe && (
+                <button type="button" className={styles.activePill} onClick={() => setAssignedToMe(false)}>
                   <span>Assigned to me</span>
-                  {assignedToMeCount > 0 && <b className={styles.chipCount}>{assignedToMeCount}</b>}
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
                 </button>
               )}
-
-              <div className={styles.inlineSelect}>
-                <span className={styles.inlineSelectLabel} aria-hidden="true">Source</span>
-                <Select
-                  ariaLabel="Filter by meeting"
-                  size="sm"
-                  fieldClassName={styles.sourceSelectField}
-                  className={styles.sourceSelectTrigger}
-                  value={meetingFilter}
-                  onValueChange={(next) => {
-                    setMeetingFilter(next);
-                    setShowTaskOnMobile(false);
-                  }}
-                  options={sourceSelectOptions}
-                  groups={sourceSelectGroups}
-                />
-              </div>
-            </div>
-
-            <div className={styles.groupSwitch} role="group" aria-label="Group tasks">
-              {groupModes.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`${styles.groupBtn} ${groupBy === opt.id ? styles.groupBtnActive : ""}`}
-                  aria-pressed={groupBy === opt.id}
-                  onClick={() => setGroupBy(opt.id)}
-                >
-                  {opt.label}
+              {overdueOnly && (
+                <button type="button" className={styles.activePill} onClick={() => setOverdueOnly(false)}>
+                  <span>Overdue</span>
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
                 </button>
-              ))}
+              )}
+              {starredOnly && (
+                <button type="button" className={styles.activePill} onClick={() => setStarredOnly(false)}>
+                  <Star size={11} strokeWidth={2} aria-hidden="true" />
+                  <span>Starred</span>
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
+              {priorityFilter !== "all" && (
+                <button type="button" className={styles.activePill} onClick={() => setPriorityFilter("all")}>
+                  <span>Priority: {activePriorityLabel}</span>
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
+              {workspace !== "all" && (
+                <button type="button" className={styles.activePill} onClick={() => changeWorkspace("all")}>
+                  <span>Workspace: {activeWorkspaceLabel}</span>
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
+              {meetingFilter !== "all" && (
+                <button type="button" className={styles.activePill} onClick={() => setMeetingFilter("all")}>
+                  <span>Source: {activeSourceLabel}</span>
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
+              {sortBy !== "default" && (
+                <button type="button" className={styles.activePill} onClick={() => setSortBy("default")}>
+                  <span>Sort: {activeSortLabel}</span>
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
+              {boardSwimlane !== "none" && (
+                <button type="button" className={styles.activePill} onClick={() => changeBoardSwimlane("none")}>
+                  <span>{boardSwimlane === "workspace" ? "By workspace" : "By meeting"}</span>
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
             </div>
+            <button type="button" className={styles.clearInlineBtn} onClick={clearAllFilters}>
+              Clear all
+            </button>
           </div>
-        )}
-
-        {creatingOpen && canCreateInScope && (
-          <form className={styles.createCard} aria-label="Create new task" onSubmit={(e) => void handleCreateTask(e)}>
-            <div className={styles.createRow}>
-              <input
-                type="text"
-                className={styles.textInput}
-                placeholder="Task title (e.g. Gửi đề xuất kỹ thuật trước thứ Sáu)"
-                aria-label="New task title"
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    setCreatingOpen(false);
-                  }
-                }}
-                autoFocus
-                required
-              />
-            </div>
-            <div className={styles.createMetaRow}>
-              <input
-                type="text"
-                className={styles.textInput}
-                placeholder="Assignee"
-                aria-label="New task assignee"
-                value={newAssignee}
-                onChange={(e) => setNewAssignee(e.target.value)}
-              />
-              <input
-                type="text"
-                className={styles.textInput}
-                placeholder="Due (YYYY-MM-DD or text)"
-                aria-label="New task due date"
-                value={newDue}
-                onChange={(e) => setNewDue(e.target.value)}
-              />
-              <Select
-                ariaLabel="New task priority"
-                size="md"
-                fieldClassName={styles.formSelectField}
-                className={styles.formSelectTrigger}
-                value={newPriority}
-                onValueChange={setNewPriority}
-                options={CREATE_PRIORITY_SELECT_OPTIONS}
-              />
-            </div>
-            {workspace === "all" && writableWorkspaces.length > 1 && (
-              <div className={styles.inlineSelect}>
-                <span className={styles.inlineSelectLabel} aria-hidden="true">Save to workspace</span>
-                <Select
-                  ariaLabel="Save new task to workspace"
-                  size="sm"
-                  fieldClassName={styles.sourceSelectField}
-                  className={styles.sourceSelectTrigger}
-                  value={createTargetWs}
-                  onValueChange={setCreateTargetWs}
-                  options={writableWorkspaceSelectOptions}
-                />
-              </div>
-            )}
-            <textarea
-              className={styles.noteInput}
-              rows={2}
-              placeholder="Optional note or context…"
-              aria-label="New task note"
-              value={newNote}
-              onChange={(e) => setNewNote(e.target.value)}
-            />
-            <div className={styles.formActions}>
-              <button type="submit" className="tina-web-btn-primary" disabled={!newTitle.trim() || creatingBusy}>
-                {creatingBusy ? "Saving…" : "Save task"}
-              </button>
-              <button
-                type="button"
-                className="tina-web-btn-ghost"
-                disabled={creatingBusy}
-                onClick={() => setCreatingOpen(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
         )}
 
         {workspaceError && <p className={styles.alert} role="alert">Shared workspaces are unavailable. {workspaceError}</p>}
@@ -1445,547 +1977,125 @@ export function TasksView({
           </div>
         )}
 
-        <div className={styles.grid} data-mobile-detail={showTaskOnMobile && !!selected}>
-          <section className={styles.queue} aria-label="Task list" aria-busy={loading}>
-            {loading && tasks.length === 0 ? (
-              <LucianSkeletonList count={4} variant="row" label="Loading tasks…" />
-            ) : visible.length === 0 ? (
-              <div className={styles.empty}>
-                <WebIcon name="listChecks" size={24} />
-                <h2>{error ? "Tasks unavailable" : isFiltered ? "No matching tasks" : "No tasks yet"}</h2>
-                {!error && (
-                  isFiltered ? (
-                    <button type="button" className="tina-web-btn-ghost" onClick={() => {
-                      setQuery("");
-                      setAssignedToMe(false);
-                      setMeetingFilter("all");
-                      changeFilter("all");
-                      if (workspace !== "all") changeWorkspace("all");
-                    }}>
-                      Clear filters
-                    </button>
-                  ) : (
-                    <p>Action items from completed meetings sync here automatically, or click New task to add one.</p>
-                  )
-                )}
-              </div>
-            ) : groupBy === "list" ? (
-              <LucianTaskChecklist
-                tasks={visible.map((task) => ({
-                  path: task.key,
-                  title: task.title,
-                  state: task.state,
-                  done: isTaskDone(task.state),
-                  priority: task.priority,
-                  readOnly: !task.workspaceWritable,
-                  checkLabel: rowCheckLabel(task),
-                  meta: [
-                    showWorkspaceBadges ? task.workspaceLabel : "",
-                    task.meetingTitle ?? "",
-                    task.assignee ?? "",
-                    task.due ? `Due ${task.due}` : "",
-                    task.priority,
-                  ].filter(Boolean),
-                }))}
-                totalCount={tasks.length}
-                doneCount={doneCount}
-                selectedPath={selected?.key ?? null}
-                togglingPath={togglingKey}
-                readOnly={false}
-                onSelect={(key, button) => {
-                  selectedButtonRef.current = button;
-                  setSelectedKey(key);
-                  setEditingKey(null);
-                  setConfirmDeleteKey(null);
-                  setShowTaskOnMobile(true);
-                }}
-                onToggleDone={(key, nextDone) => void handleToggleDone(key, nextDone)}
-              />
-            ) : (
-              <div className={styles.groupedWrap}>
-                {groupedSections.map((section) => {
-                  const sectionDoneCount = section.tasks.filter((t) => isTaskDone(t.state)).length;
-                  const sectionWritableCount = section.tasks.filter((t) => t.workspaceWritable).length;
-                  const sectionPendingWritable = section.tasks.filter(
-                    (t) => t.workspaceWritable && !isTaskDone(t.state),
-                  ).length;
-                  const sectionDoneWritable = section.tasks.filter(
-                    (t) => t.workspaceWritable && isTaskDone(t.state),
-                  ).length;
-                  const sectionBusy = batchBusyGroupKey === section.key;
-                  const sectionStatus =
-                    section.tasks.length > 0 && sectionDoneCount === section.tasks.length
-                      ? "done"
-                      : sectionDoneCount > 0
-                        ? "in_progress"
-                        : "todo";
-
-                  const seenPeople = new Set<string>();
-                  const sectionPeople: PinTaskPerson[] = [];
-                  for (const task of section.tasks) {
-                    for (const name of extractTaskAssignees(task.assignee)) {
-                      const lower = name.toLowerCase();
-                      if (seenPeople.has(lower)) continue;
-                      seenPeople.add(lower);
-                      sectionPeople.push({ name });
-                    }
-                  }
-
-                  const sectionMenuItems: PinTaskMenuItem[] | undefined =
-                    sectionWritableCount > 0
-                      ? [
-                          {
-                            id: "mark-all-complete",
-                            label: "Mark all complete",
-                            icon: <WebIcon name="check" size={14} />,
-                            disabled: sectionBusy || !!togglingKey || sectionPendingWritable === 0,
-                            onSelect: () => void handleBatchToggleGroup(section.key, section.tasks, true),
-                          },
-                          {
-                            id: "reopen-all",
-                            label: "Reset all to open",
-                            icon: <WebIcon name="rotateCcw" size={14} />,
-                            disabled: sectionBusy || !!togglingKey || sectionDoneWritable === 0,
-                            onSelect: () => void handleBatchToggleGroup(section.key, section.tasks, false),
-                          },
-                        ]
-                      : undefined;
-
-                  const sectionItems: PinTaskItem[] = section.tasks.map((task) => {
-                    const done = isTaskDone(task.state);
-                    const isSel = selected?.key === task.key;
-                    const busy = togglingKey === task.key || sectionBusy;
-                    const metaParts = [
-                      showWorkspaceBadges && groupBy !== "workspace" ? task.workspaceLabel : "",
-                      groupBy !== "meeting" ? (task.meetingTitle ?? "") : "",
-                      task.assignee ?? "",
-                      task.due ? `Due ${task.due}` : "",
-                      task.priority,
-                    ].filter(Boolean);
-                    return {
-                      id: task.key,
-                      label: task.title,
-                      done,
-                      selected: isSel,
-                      busy,
-                      disabled: !task.workspaceWritable || !!togglingKey || !!batchBusyGroupKey,
-                      checkAriaLabel: rowCheckLabel(task),
-                      onToggle: () => void handleToggleDone(task.key, !done),
-                      onSelect: (button) => {
-                        selectedButtonRef.current = button;
-                        setSelectedKey(task.key);
-                        setEditingKey(null);
-                        setConfirmDeleteKey(null);
-                        setShowTaskOnMobile(true);
-                      },
-                      meta:
-                        metaParts.length > 0 ? (
-                          <span className={styles.groupRowMeta}>
-                            {metaParts.map((part, idx) => (
-                              <span key={idx}>{part}</span>
-                            ))}
-                          </span>
-                        ) : undefined,
-                    };
-                  });
-
-                  const groupIcon =
-                    groupBy === "meeting" ? (
-                      <WebIcon name="video" size={15} />
-                    ) : groupBy === "workspace" ? (
-                      <WebIcon name="layers" size={15} />
-                    ) : (
-                      <WebIcon name="clock" size={15} />
-                    );
-
-                  return (
-                    <PinTaskCard
-                      key={section.key}
-                      variant="compact"
-                      testId={`task-group-card-${section.key}`}
-                      headingLevel={3}
-                      icon={groupIcon}
-                      title={section.label}
-                      headerBadge={
-                        <>
-                          <span className={styles.groupCount}>{section.tasks.length}</span>
-                          {section.readOnly && <span className={styles.groupReadOnly}>Read only</span>}
-                        </>
-                      }
-                      headerActions={
-                        <>
-                          {section.meetingId && (
-                            <button
-                              type="button"
-                              className={styles.groupLinkBtn}
-                              onClick={() => openTaskMeeting(section.meetingId!)}
-                            >
-                              <span>Open meeting</span>
-                              <WebIcon name="chevronRight" size={13} />
-                            </button>
-                          )}
-                          {section.workspaceValue !== undefined && (
-                            <button
-                              type="button"
-                              className={styles.groupLinkBtn}
-                              onClick={() => changeWorkspace(section.workspaceValue!)}
-                            >
-                              <span>Focus workspace</span>
-                              <WebIcon name="chevronRight" size={13} />
-                            </button>
-                          )}
-                        </>
-                      }
-                      menuItems={sectionMenuItems}
-                      items={sectionItems}
-                      itemsAriaLabel={`${section.label} tasks`}
-                      progressLabel={`${section.label} progress`}
-                      status={{
-                        value: sectionStatus,
-                        options: GROUP_STATUS_OPTIONS,
-                        readOnly: true,
-                      }}
-                      people={sectionPeople}
-                      maxPeople={4}
-                    />
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          <section className={styles.detail} aria-label="Task details" ref={taskDetailRef} tabIndex={-1}>
-            {selected ? (
-              <>
-                <button type="button" className={`tina-web-btn-ghost ${styles.back}`} onClick={() => {
-                  setShowTaskOnMobile(false);
-                  window.requestAnimationFrame(() => selectedButtonRef.current?.focus());
-                }}>
-                  <WebIcon name="arrowLeft" size={14} />
-                  Back to tasks
+        {loading && tasks.length === 0 ? (
+          <div className={styles.boardLoading}>
+            <LucianSkeletonList count={4} variant="row" label="Loading tasks…" />
+          </div>
+        ) : (
+          <div className={styles.boardContainer}>
+            {isFiltered && visible.length === 0 && !error && (
+              <div className={styles.emptyFilterBar} role="status">
+                <span>No matching tasks for current filters.</span>
+                <button type="button" className="tina-web-btn-ghost" onClick={clearAllFilters}>
+                  Clear filters
                 </button>
-
-                {selected.meetingId && (
-                  <div className={styles.sourceStrip} aria-label="Source meeting">
-                    <div className={styles.sourceBannerInfo}>
-                      <span className={styles.sourceBadge}>Meeting</span>
-                      <span className={styles.sourceTitle}>{selected.meetingTitle || `Meeting #${selected.meetingId}`}</span>
-                    </div>
-                    <button
-                      type="button"
-                      className={styles.sourceJumpBtn}
-                      onClick={() => openTaskMeeting(selected.meetingId!, selected.segmentId)}
-                    >
-                      <WebIcon name="play" size={11} />
-                      <span>{selected.segmentId ? "Jump to transcript" : "Open meeting"}</span>
-                    </button>
-                  </div>
-                )}
-
-                {selected.state === "draft" && selected.workspaceWritable && !isEditingSelected && (
-                  <div className={styles.draftStrip}>
-                    <span>Draft task awaiting confirmation</span>
-                    <div className={styles.draftActions}>
-                      <button
-                        type="button"
-                        className="tina-web-btn-primary"
-                        disabled={togglingKey === selected.key}
-                        onClick={() => void handleConfirmDraft(selected)}
-                      >
-                        <WebIcon name="check" size={14} />
-                        <span>Confirm task</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="tina-web-btn-ghost"
-                        disabled={deletingKey === selected.key}
-                        onClick={() => void handleDeleteTask(selected)}
-                      >
-                        <WebIcon name="close" size={14} />
-                        <span>Dismiss</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {isEditingSelected ? (
-                  <form className={styles.editForm} aria-label="Edit task" onSubmit={(e) => void handleSaveEdit(e, selected)}>
-                    <label className={styles.editField}>
-                      <span>Title</span>
-                      <input
-                        type="text"
-                        className={styles.textInput}
-                        aria-label="Edit task title"
-                        value={editTitle}
-                        onChange={(e) => setEditTitle(e.target.value)}
-                        autoFocus
-                        required
-                      />
-                    </label>
-                    <div className={styles.editMetaGrid}>
-                      <label className={styles.editField}>
-                        <span>Status</span>
-                        <select
-                          className={styles.selectInput}
-                          aria-label="Edit task status"
-                          value={editState}
-                          onChange={(e) => setEditState(e.target.value)}
-                        >
-                          <option value="open">Open</option>
-                          <option value="in_progress">In Progress</option>
-                          <option value="draft">Draft</option>
-                          <option value="done">Done</option>
-                        </select>
-                      </label>
-                      <label className={styles.editField}>
-                        <span>Assignee</span>
-                        <input
-                          type="text"
-                          className={styles.textInput}
-                          aria-label="Edit task assignee"
-                          placeholder="Unassigned"
-                          value={editAssignee}
-                          onChange={(e) => setEditAssignee(e.target.value)}
-                        />
-                      </label>
-                      <label className={styles.editField}>
-                        <span>Due</span>
-                        <input
-                          type="text"
-                          className={styles.textInput}
-                          aria-label="Edit task due date"
-                          placeholder="YYYY-MM-DD or text"
-                          value={editDue}
-                          onChange={(e) => setEditDue(e.target.value)}
-                        />
-                      </label>
-                      <label className={styles.editField}>
-                        <span>Priority</span>
-                        <select
-                          className={styles.selectInput}
-                          aria-label="Edit task priority"
-                          value={editPriority}
-                          onChange={(e) => setEditPriority(e.target.value)}
-                        >
-                          <option value="">None</option>
-                          <option value="low">Low</option>
-                          <option value="medium">Medium</option>
-                          <option value="high">High</option>
-                          <option value="urgent">Urgent</option>
-                        </select>
-                      </label>
-                    </div>
-                    <label className={styles.editField}>
-                      <span>Note</span>
-                      <textarea
-                        className={styles.noteInput}
-                        aria-label="Edit task note"
-                        rows={4}
-                        value={editBody}
-                        onChange={(e) => setEditBody(e.target.value)}
-                      />
-                    </label>
-                    <div className={styles.formActions}>
-                      <button type="submit" className="tina-web-btn-primary" disabled={!editTitle.trim() || savingEdit}>
-                        {savingEdit ? "Saving…" : "Save changes"}
-                      </button>
-                      <button
-                        type="button"
-                        className="tina-web-btn-ghost"
-                        disabled={savingEdit}
-                        onClick={() => setEditingKey(null)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <PinTaskCard
-                    embedded
-                    testId="task-detail-pin-card"
-                    headingLevel={2}
-                    icon={<WebIcon name={selected.meetingId ? "video" : "tasks"} size={18} />}
-                    title={selected.title}
-                    headerActions={
-                      selected.workspaceWritable ? (
-                        <div className={styles.detailTitleActions}>
-                          <button
-                            type="button"
-                            className="tina-web-btn-ghost"
-                            aria-label="Edit task"
-                            onClick={() => startEditing(selected)}
-                          >
-                            <WebIcon name="edit" size={13} />
-                            <span>Edit</span>
-                          </button>
-                          {confirmDeleteKey === selected.key ? (
-                            <div className={styles.confirmDeleteRow}>
-                              <button
-                                type="button"
-                                className={styles.dangerBtn}
-                                disabled={deletingKey === selected.key}
-                                onClick={() => void handleDeleteTask(selected)}
-                              >
-                                {deletingKey === selected.key ? "Deleting…" : "Confirm delete"}
-                              </button>
-                              <button
-                                type="button"
-                                className="tina-web-btn-ghost"
-                                disabled={deletingKey === selected.key}
-                                onClick={() => setConfirmDeleteKey(null)}
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              className="tina-web-btn-ghost"
-                              aria-label="Delete task"
-                              onClick={() => setConfirmDeleteKey(selected.key)}
-                            >
-                              <WebIcon name="trash" size={13} />
-                              <span>Delete</span>
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <span className={styles.readOnly}><WebIcon name="eye" size={14} />Read only</span>
-                      )
-                    }
-                    menuItems={
-                      selected.workspaceWritable
-                        ? [
-                            ...(selectedSubtasks.length > 0
-                              ? [
-                                  {
-                                    id: "complete-all-subtasks",
-                                    label: "Mark all complete",
-                                    icon: <WebIcon name="check" size={14} />,
-                                    disabled:
-                                      togglingKey === selected.key ||
-                                      selectedSubtasks.every((s) => s.done),
-                                    onSelect: () => void handleBulkSubtasks(selected, true),
-                                  },
-                                  {
-                                    id: "reset-subtasks",
-                                    label: "Reset subtasks",
-                                    icon: <WebIcon name="rotateCcw" size={14} />,
-                                    disabled:
-                                      togglingKey === selected.key ||
-                                      selectedSubtasks.every((s) => !s.done),
-                                    onSelect: () => void handleBulkSubtasks(selected, false),
-                                  },
-                                ]
-                              : []),
-                            {
-                              id: "toggle-task-done",
-                              label: isTaskDone(selected.state) ? "Reopen task" : "Mark task complete",
-                              icon: <WebIcon name={isTaskDone(selected.state) ? "rotateCcw" : "check"} size={14} />,
-                              disabled: togglingKey === selected.key,
-                              onSelect: () => void handleToggleDone(selected.key, !isTaskDone(selected.state)),
-                            },
-                          ]
-                        : undefined
-                    }
-                    items={selectedSubtasks.map((sub) => ({
-                      id: `${selected.key}-sub-${sub.index}`,
-                      label: sub.label,
-                      done: sub.done,
-                      busy: togglingKey === selected.key,
-                      disabled: !selected.workspaceWritable || !!togglingKey,
-                      checkAriaLabel: sub.done
-                        ? `Mark subtask "${sub.label}" as open`
-                        : `Mark subtask "${sub.label}" as done`,
-                      onToggle: () => void handleToggleSubtask(selected, sub.index, !sub.done),
-                    }))}
-                    itemsAriaLabel="Task subtasks"
-                    progressLabel="Subtask progress"
-                    addSlot={
-                      selected.workspaceWritable ? (
-                        <form
-                          className={styles.subtaskAddForm}
-                          onSubmit={(e) => void handleAddSubtask(e, selected)}
-                        >
-                          <input
-                            type="text"
-                            className={styles.subtaskInput}
-                            aria-label="Add subtask"
-                            placeholder="Add a subtask…"
-                            value={newSubtaskDraft}
-                            disabled={addingSubtask || togglingKey === selected.key}
-                            onChange={(e) => setNewSubtaskDraft(e.target.value)}
-                          />
-                          <button
-                            type="submit"
-                            className={styles.subtaskAddBtn}
-                            disabled={addingSubtask || togglingKey === selected.key || !newSubtaskDraft.trim()}
-                          >
-                            <WebIcon name="plus" size={13} />
-                            <span>{addingSubtask ? "Adding…" : "Add"}</span>
-                          </button>
-                        </form>
-                      ) : undefined
-                    }
-                    priority={{
-                      value: normalizeTaskPriorityValue(selected.priority),
-                      options: TASK_PRIORITY_OPTIONS,
-                      readOnly: !selected.workspaceWritable,
-                      disabled: togglingKey === selected.key,
-                      onChange: (next) => void handleInlinePriorityChange(selected, next),
-                    }}
-                    status={{
-                      value: normalizeTaskStatusValue(selected.state),
-                      options: TASK_STATUS_OPTIONS,
-                      readOnly: !selected.workspaceWritable,
-                      disabled: togglingKey === selected.key,
-                      onChange: (next) => void handleInlineStatusChange(selected, next),
-                    }}
-                    extraProperties={selectedExtraProperties}
-                    people={selectedPeople}
-                  >
-                    {selectedRemainingBody ? (
-                      <div className={styles.note}>
-                        <Markdown>{selectedRemainingBody}</Markdown>
-                      </div>
-                    ) : selectedSubtasks.length === 0 ? (
-                      <div className={styles.note}>
-                        <p>No additional details in this task note.</p>
-                      </div>
-                    ) : null}
-                  </PinTaskCard>
-                )}
-
-                <footer className={styles.detailFooter}>
-                  <button
-                    type="button"
-                    className="tina-web-btn-ghost"
-                    disabled={!selected.workspaceWritable}
-                    onClick={() => onAskTina(
-                      selected.workspaceSlug
-                        ? `Update task in ${selected.workspaceKind === "shared" ? "shared " : ""}workspace "${selected.workspaceSlug}" at ${selected.path}: `
-                        : `Update task @file:${selected.path}: `,
-                      "draft",
-                    )}
-                  >
-                    <WebIcon name="tinaAsk" size={15} />
-                    Ask Tina to update
-                  </button>
-                  <details>
-                    <summary>Workspace file</summary>
-                    <code>{selected.workspaceSlug ? `${selected.workspaceSlug}/${selected.path}` : selected.path}</code>
-                  </details>
-                </footer>
-              </>
-            ) : (
-              <div className={styles.empty}>
-                <WebIcon name="fileText" size={24} />
-                <h2>Task details</h2>
-                <p>{loading ? "Loading workspace tasks…" : "Select a task to read its note."}</p>
               </div>
             )}
-          </section>
-        </div>
+            <TasksBoardView
+              tasks={visible}
+              allTasks={tasks}
+              swimlane={boardSwimlane}
+              wipLimits={wipLimits}
+              selectedKey={drawerOpen ? (selected?.key ?? null) : null}
+              busyKey={togglingKey}
+              showWorkspaceBadges={showWorkspaceBadges}
+              canCreateInScope={canCreateInScope}
+              onSetWipLimit={handleSetWipLimit}
+              onSelectTask={openBoardDrawer}
+              onMoveStatus={(task, nextCol) => void handleInlineStatusChange(task, nextCol)}
+              onMoveToWorkspace={(task, targetWs, nextCol) => void handleMoveTaskToWorkspace(task, targetWs, nextCol)}
+              onConfirmDraft={(task) => void handleConfirmDraft(task)}
+              onToggleStar={(task) => void handleToggleStar(task)}
+              onAddInColumn={(colId) => {
+                setNewState(colId);
+                setCreatingOpen(true);
+                setError(null);
+              }}
+              onOpenMeeting={(mid) => openTaskMeeting(mid)}
+              onFocusWorkspace={(wsVal) => changeWorkspace(wsVal)}
+            />
+          </div>
+        )}
+
+        <CreateTaskModal
+          isOpen={creatingOpen && canCreateInScope}
+          workspaceLabel={createWorkspaceLabel}
+          showWorkspacePicker={workspace === "all" && writableWorkspaces.length > 1}
+          workspaceValue={createTargetWs}
+          workspaceOptions={writableWorkspaceSelectOptions}
+          title={newTitle}
+          note={newNote}
+          status={newState}
+          priority={newPriority}
+          assignee={newAssignee}
+          due={newDue}
+          busy={creatingBusy}
+          onChangeTitle={setNewTitle}
+          onChangeNote={setNewNote}
+          onChangeStatus={setNewState}
+          onChangePriority={setNewPriority}
+          onChangeWorkspace={setCreateTargetWs}
+          onChangeAssignee={setNewAssignee}
+          onChangeDue={setNewDue}
+          onClose={() => setCreatingOpen(false)}
+          onSubmit={(e) => void handleCreateTask(e)}
+        />
+
+        <TaskDetailDrawer
+          task={selected}
+          isOpen={drawerOpen && Boolean(selected)}
+          isEditing={isEditingSelected}
+          editTitle={editTitle}
+          editState={editState}
+          editAssignee={editAssignee}
+          editDue={editDue}
+          editPriority={editPriority}
+          editBody={editBody}
+          savingEdit={savingEdit}
+          togglingBusy={Boolean(selected && togglingKey === selected.key)}
+          deletingBusy={Boolean(selected && deletingKey === selected.key)}
+          confirmDelete={Boolean(selected && confirmDeleteKey === selected.key)}
+          newSubtaskDraft={newSubtaskDraft}
+          addingSubtask={addingSubtask}
+          commentBusy={commentBusy}
+          onClose={closeBoardDrawer}
+          onCopyLink={handleCopyTaskLink}
+          onToggleStar={(task) => void handleToggleStar(task)}
+          onStartEdit={startEditing}
+          onCancelEdit={() => setEditingKey(null)}
+          onChangeEdit={(patch) => {
+            if (patch.title !== undefined) setEditTitle(patch.title);
+            if (patch.state !== undefined) setEditState(patch.state);
+            if (patch.assignee !== undefined) setEditAssignee(patch.assignee);
+            if (patch.due !== undefined) setEditDue(patch.due);
+            if (patch.priority !== undefined) setEditPriority(patch.priority);
+            if (patch.body !== undefined) setEditBody(patch.body);
+          }}
+          onSaveEdit={(e, task) => void handleSaveEdit(e, task)}
+          onRequestDelete={(key) => setConfirmDeleteKey(key)}
+          onCancelDelete={() => setConfirmDeleteKey(null)}
+          onConfirmDelete={(task) => void handleDeleteTask(task)}
+          onConfirmDraft={(task) => void handleConfirmDraft(task)}
+          onChangeStatus={(task, next) => void handleInlineStatusChange(task, next)}
+          onChangePriority={(task, next) => void handleInlinePriorityChange(task, next)}
+          workspaces={writableWorkspaces}
+          onMoveWorkspace={handleMoveTaskToWorkspace}
+          onChangeDue={handleInlineDueChange}
+          onChangeAssignee={handleInlineAssigneeChange}
+          onToggleSubtask={(task, idx, nextDone) => void handleToggleSubtask(task, idx, nextDone)}
+          onChangeNewSubtask={setNewSubtaskDraft}
+          onAddSubtask={(e, task) => void handleAddSubtask(e, task)}
+          onSubmitComment={handleSubmitComment}
+          onUpdateComment={handleUpdateComment}
+          onDeleteComment={handleDeleteComment}
+          onOpenMeeting={openTaskMeeting}
+          onAskTina={(task) => onAskTina(
+            task.workspaceSlug
+              ? `Update task in ${task.workspaceKind === "shared" ? "shared " : ""}workspace "${task.workspaceSlug}" at ${task.path}: `
+              : `Update task @file:${task.path}: `,
+            "draft",
+          )}
+        />
       </div>
     </div>
   );

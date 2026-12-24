@@ -2120,17 +2120,21 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.keyDown(recentTab, { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: /Upcoming/i }).getAttribute("aria-selected")).toBe("true");
 
-    // Open Tasks -> filter to Personal workspace -> #014 checklist + #093 celebration when checking off the only open task
+    // Open Tasks -> filter to Personal workspace via Filter popover -> Board view moves task to Done
     fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
-    const checklist = await screen.findByTestId("lucian-task-checklist");
-    expect(checklist).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: "" } });
-    const toggleBtn = await screen.findByRole("checkbox", { name: /Mark "Ship User UI" as done/i });
-    fireEvent.click(toggleBtn);
+    const board = await screen.findByTestId("tasks-kanban-board");
+    expect(board).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Filter tasks" }));
+    const filterDialog = await screen.findByRole("dialog", { name: "Filter tasks" });
+    fireEvent.click(await within(filterDialog).findByRole("button", { name: "My workspace" }));
+    await waitFor(() => expect(screen.getByText("Workspace: My workspace")).toBeTruthy());
+    const moveBtn = await within(await screen.findByTestId("tasks-kanban-board")).findByRole("button", { name: 'Move "Ship User UI"' });
+    fireEvent.click(moveBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Done" }));
     await waitFor(() => {
       expect(mockSaveWorkspaceDocument).toHaveBeenCalledTimes(1);
     });
-    expect(await screen.findByTestId("lucian-task-celebration")).toBeTruthy();
+    expect(within(within(screen.getByTestId("tasks-kanban-board")).getByRole("region", { name: "Done column" })).getByText("Ship User UI")).toBeTruthy();
   });
 
   it("reads and updates task entities in the selected shared workspace", async () => {
@@ -2139,14 +2143,18 @@ describe("WebShell production UI (Option A & Option B)", () => {
     mockEnvironment({ admin: false });
     render(<WebShell />);
     fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
-    await screen.findByRole("option", { name: "eng-syncs" });
-    fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: "eng-syncs" } });
+    await screen.findByTestId("tasks-kanban-board");
+    fireEvent.click(screen.getByRole("button", { name: "Filter tasks" }));
+    const filterDialog = await screen.findByRole("dialog", { name: "Filter tasks" });
+    fireEvent.click(await within(filterDialog).findByRole("button", { name: "eng-syncs" }));
+    await waitFor(() => expect(screen.getByText("Workspace: eng-syncs")).toBeTruthy());
 
     const path = "kg/entities/task/follow-up.md";
-    const toggle = await screen.findByRole("checkbox", { name: /Mark "Ship User UI" as done/i });
+    const moveBtn = await within(await screen.findByTestId("tasks-kanban-board")).findByRole("button", { name: 'Move "Ship User UI"' });
     expect(listWorkspaceTree).toHaveBeenCalledWith({ slug: "eng-syncs" });
     expect(readWorkspaceFile).toHaveBeenCalledWith(path, { slug: "eng-syncs" });
-    fireEvent.click(toggle);
+    fireEvent.click(moveBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Done" }));
     await waitFor(() => expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(expect.objectContaining({
       path, slug: "eng-syncs", expected_sha256: "sha-task-1",
     })));
@@ -2159,12 +2167,12 @@ describe("WebShell production UI (Option A & Option B)", () => {
     mockEnvironment({ admin: false });
     render(<WebShell />);
     fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
-    const toggle = await screen.findByRole("checkbox", { name: /Mark "Ship User UI" as done/i });
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    const board = await screen.findByTestId("tasks-kanban-board");
+    const moveBtn = (await within(board).findAllByRole("button", { name: 'Move "Ship User UI"' }))[0];
+    fireEvent.click(moveBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Done" }));
     expect(await screen.findByRole("button", { name: "Reload tasks" })).toBeTruthy();
-    expect(toggle.getAttribute("aria-busy")).toBe("false");
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(within(within(board).getByRole("region", { name: "Draft column" })).getAllByText("Ship User UI").length).toBeGreaterThan(0);
     expect(mockSaveWorkspaceDocument).toHaveBeenCalledTimes(1);
   });
 

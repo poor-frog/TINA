@@ -54,3 +54,29 @@ it("rejects past and invalid times, and Escape discards the edited value", () =>
   expect(document.activeElement).toBe(trigger);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });
+
+it("supports compact date-only mode returning YYYY-MM-DD with 1-click day selection and Clear", () => {
+  const change = vi.fn();
+  const clear = vi.fn();
+  render(
+    <DateTimePicker
+      mode="date"
+      compact
+      placement="above"
+      ariaLabel="Ticket due date"
+      value="2027-01-27"
+      onChange={change}
+      onClear={clear}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name: "Ticket due date" });
+  fireEvent.click(trigger);
+  const days = within(screen.getByRole("group", { name: "Dates" }));
+  fireEvent.click(days.getByRole("button", { name: /Jan 28, 2027/ }));
+  expect(change).toHaveBeenCalledWith("2027-01-28");
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  expect(clear).toHaveBeenCalledTimes(1);
+});

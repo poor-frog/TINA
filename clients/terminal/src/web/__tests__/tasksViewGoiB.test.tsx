@@ -87,6 +87,7 @@ const TASK_2_MD = [
 ].join("\n");
 
 beforeEach(() => {
+  window.localStorage.clear();
   window.history.replaceState(null, "", "/?nav=tasks");
   mockListWorkspaceTree.mockReset().mockResolvedValue([TASK_1_PATH, TASK_2_PATH]);
   mockReadWorkspaceFile.mockReset().mockImplementation(async (path: string) => {
@@ -244,22 +245,31 @@ describe("TasksView Gói B interactive workspace", () => {
       />,
     );
 
-    // Wait for tasks to hydrate with unquoted YAML title (no stray quotes!)
-    expect(await screen.findByRole("heading", { name: "Gửi báo cáo: Q4 cho khách hàng" })).toBeTruthy();
+    // Wait for tasks to hydrate on Board with unquoted YAML title (no stray quotes!)
+    const board = await screen.findByTestId("tasks-kanban-board");
+    expect(await within(board).findByText("Gửi báo cáo: Q4 cho khách hàng")).toBeTruthy();
     await waitFor(() => expect(mockSyncMeetingTasksToWorkspace).toHaveBeenCalledTimes(1));
 
-    // Clicking "Jump to transcript" opens meeting 60 at seg-4
-    fireEvent.click(screen.getByRole("button", { name: /Jump to transcript/i }));
+    // Open drawer and click "Jump to transcript" -> opens meeting 60 at seg-4
+    fireEvent.click(within(board).getByText("Gửi báo cáo: Q4 cho khách hàng"));
+    const drawer = await screen.findByTestId("task-detail-drawer");
+    fireEvent.click(within(drawer).getByRole("button", { name: /Jump to transcript/i }));
     expect(onOpenMeeting).toHaveBeenCalledWith("60", { segmentId: "seg-4" });
+    fireEvent.keyDown(window, { key: "Escape" });
 
-    // Assigned to me filters out Lan's task
-    fireEvent.click(screen.getByRole("button", { name: /Assigned to me/i }));
-    expect(screen.queryByText("Kiểm tra chi phí API")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Assigned to me/i }));
-    expect(await screen.findByText("Kiểm tra chi phí API")).toBeTruthy();
+    // Open Filter popover -> Assigned to me filters out Lan's task
+    fireEvent.click(screen.getByRole("button", { name: "Filter tasks" }));
+    const filterDialog = await screen.findByRole("dialog", { name: "Filter tasks" });
+    fireEvent.click(within(filterDialog).getByRole("button", { name: /Assigned to me/i }));
+    expect(within(board).queryByText("Kiểm tra chi phí API")).toBeNull();
+    fireEvent.click(within(filterDialog).getByRole("button", { name: /Assigned to me/i }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(await within(board).findByText("Kiểm tra chi phí API")).toBeTruthy();
 
-    // Group by meeting shows meeting section headers with Open meeting buttons
-    fireEvent.click(screen.getByRole("button", { name: "By meeting" }));
+    // Swimlane By meeting shows meeting section headers with Open meeting buttons
+    fireEvent.click(screen.getByRole("button", { name: "Board swimlanes" }));
+    const lanesDialog = await screen.findByRole("dialog", { name: "Board swimlanes" });
+    fireEvent.click(within(lanesDialog).getByRole("button", { name: "By meeting" }));
     const openBtns = screen.getAllByRole("button", { name: "Open meeting" });
     expect(openBtns.length).toBeGreaterThanOrEqual(2);
   });
@@ -272,14 +282,17 @@ describe("TasksView Gói B interactive workspace", () => {
         currentUserEmail="qt@tina.local"
       />,
     );
-    expect(await screen.findByRole("heading", { name: "Gửi báo cáo: Q4 cho khách hàng" })).toBeTruthy();
+    const board = await screen.findByTestId("tasks-kanban-board");
+    expect(await within(board).findByText("Gửi báo cáo: Q4 cho khách hàng")).toBeTruthy();
 
-    // 1. Inline Create
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
-    fireEvent.change(screen.getByLabelText("New task title"), { target: { value: "Chuẩn bị slide demo" } });
-    fireEvent.change(screen.getByLabelText("New task assignee"), { target: { value: "Quang Thanh" } });
-    fireEvent.change(screen.getByLabelText("New task due date"), { target: { value: "2026-12-15" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save task" }));
+    // 1. Create via Create ticket modal (using TINA DateTimePicker date-only mode)
+    fireEvent.click(screen.getByRole("button", { name: "New Ticket" }));
+    const createDialog = await screen.findByRole("dialog", { name: "Create ticket" });
+    fireEvent.change(within(createDialog).getByLabelText("Ticket title"), { target: { value: "Chuẩn bị slide demo" } });
+    fireEvent.change(within(createDialog).getByLabelText("Ticket assignee"), { target: { value: "Quang Thanh" } });
+    fireEvent.click(within(createDialog).getByRole("button", { name: "Ticket due date" }));
+    fireEvent.click(within(createDialog).getByRole("button", { name: "Today" }));
+    fireEvent.click(within(createDialog).getByRole("button", { name: "Create ticket" }));
 
     await waitFor(() =>
       expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
@@ -289,14 +302,14 @@ describe("TasksView Gói B interactive workspace", () => {
         }),
       ),
     );
-    expect(await screen.findByRole("heading", { name: "Chuẩn bị slide demo" })).toBeTruthy();
+    expect(await within(board).findByText("Chuẩn bị slide demo")).toBeTruthy();
 
-    // 2. Select TASK_1 and Edit inline
-    const listSection = screen.getByRole("region", { name: "Task list" });
-    fireEvent.click(within(listSection).getByText("Gửi báo cáo: Q4 cho khách hàng"));
-    fireEvent.click(screen.getByRole("button", { name: "Edit task" }));
-    fireEvent.change(screen.getByLabelText("Edit task title"), { target: { value: "Gửi báo cáo Q4 (đã chốt)" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    // 2. Open TASK_1 in Drawer and Edit inline
+    fireEvent.click(within(board).getByText("Gửi báo cáo: Q4 cho khách hàng"));
+    const drawer = await screen.findByTestId("task-detail-drawer");
+    fireEvent.click(within(drawer).getByRole("button", { name: "Edit task" }));
+    fireEvent.change(within(drawer).getByLabelText("Edit task title"), { target: { value: "Gửi báo cáo Q4 (đã chốt)" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save changes" }));
 
     await waitFor(() =>
       expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
@@ -307,22 +320,24 @@ describe("TasksView Gói B interactive workspace", () => {
         }),
       ),
     );
-    expect(await screen.findByRole("heading", { name: "Gửi báo cáo Q4 (đã chốt)" })).toBeTruthy();
+    expect(await within(drawer).findByRole("heading", { name: "Gửi báo cáo Q4 (đã chốt)" })).toBeTruthy();
 
-    // 3. 2-step Delete calls deleteWorkspaceDocument
-    fireEvent.click(screen.getByRole("button", { name: "Delete task" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    // 3. 2-step Delete calls deleteWorkspaceDocument and closes drawer
+    fireEvent.click(within(drawer).getByRole("button", { name: "Delete task" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Confirm delete" }));
     await waitFor(() =>
       expect(mockDeleteWorkspaceDocument).toHaveBeenCalledWith({
         path: TASK_1_PATH,
         expected_sha256: "sha-1",
       }),
     );
+    await waitFor(() => expect(screen.queryByTestId("task-detail-drawer")).toBeNull());
 
-    // 4. Select remaining draft TASK_2 and Confirm
-    fireEvent.click(within(listSection).getByText("Kiểm tra chi phí API"));
-    expect(await screen.findByRole("heading", { name: "Kiểm tra chi phí API" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm task" }));
+    // 4. Open remaining draft TASK_2 and Confirm
+    fireEvent.click(within(board).getByText("Kiểm tra chi phí API"));
+    const draftDrawer = await screen.findByTestId("task-detail-drawer");
+    expect(within(draftDrawer).getByRole("heading", { name: "Kiểm tra chi phí API" })).toBeTruthy();
+    fireEvent.click(within(draftDrawer).getByRole("button", { name: "Confirm task" }));
     await waitFor(() =>
       expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -369,16 +384,16 @@ describe("TasksView Gói B interactive workspace", () => {
       </StrictMode>,
     );
 
-    // Wait for shared workspace option to load, then switch to read-only workspace while personal backfill is in-flight
-    const wsTrigger = screen.getByRole("combobox", { name: "Workspace" });
-    await waitFor(() => expect(wsTrigger.textContent).toContain("All workspaces (2)"));
-    chooseSelectOption(wsTrigger, "ro-team");
-    expect(await screen.findByRole("heading", { name: "Read-only shared task" })).toBeTruthy();
+    // Wait for shared workspace option to load in Filter popover, then switch to read-only workspace while personal backfill is in-flight
+    fireEvent.click(screen.getByRole("button", { name: "Filter tasks" }));
+    const wsFilterDialog = await screen.findByRole("dialog", { name: "Filter tasks" });
+    fireEvent.click(await within(wsFilterDialog).findByRole("button", { name: "ro-team" }));
+    expect(await screen.findByText("Read-only shared task")).toBeTruthy();
 
     // Now resolve the stale personal backfill with synced=2 -> must NOT overwrite the active shared workspace!
     resolvePersonalSync({ synced: 2, meetings_checked: 1, created_paths: ["kg/entities/task/stale.md"] });
     await new Promise((r) => setTimeout(r, 30));
-    expect(screen.getByRole("heading", { name: "Read-only shared task" })).toBeTruthy();
+    expect(screen.getByText("Read-only shared task")).toBeTruthy();
     expect(screen.queryByText("Gửi báo cáo: Q4 cho khách hàng")).toBeNull();
 
     // Clicking Refresh in the read-only shared workspace STILL reloads tree!
@@ -389,16 +404,22 @@ describe("TasksView Gói B interactive workspace", () => {
       expect(callsAfter).toBeGreaterThan(callsBeforeRefresh);
     });
 
-    // Switch back to personal workspace (empty-string value), filter to meeting 60, delete its only task -> filter auto-resets to "All sources"
-    chooseSelectOption(screen.getByRole("combobox", { name: "Workspace" }), "My workspace");
-    expect(await screen.findByRole("heading", { name: "Gửi báo cáo: Q4 cho khách hàng" })).toBeTruthy();
-    const sourceTrigger = screen.getByRole("combobox", { name: "Filter by meeting" });
-    chooseSelectOption(sourceTrigger, "Weekly TINA Review (1)");
-    expect(sourceTrigger.textContent).toContain("Weekly TINA Review (1)");
-    fireEvent.click(screen.getByRole("button", { name: "Delete task" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
-    await waitFor(() => expect(sourceTrigger.textContent).toContain("All sources"));
-    expect(await screen.findByRole("heading", { name: "Kiểm tra chi phí API" })).toBeTruthy();
+    // Switch back to personal workspace via Filter popover, filter to meeting 60, delete its only task -> filter auto-resets
+    fireEvent.click(screen.getByRole("button", { name: "Filter tasks" }));
+    const wsFilterDialog2 = await screen.findByRole("dialog", { name: "Filter tasks" });
+    fireEvent.click(within(wsFilterDialog2).getByRole("button", { name: "My workspace" }));
+    expect(await screen.findByText("Gửi báo cáo: Q4 cho khách hàng")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Filter tasks" }));
+    const filterDialog = await screen.findByRole("dialog", { name: "Filter tasks" });
+    fireEvent.click(within(filterDialog).getByRole("button", { name: /Weekly TINA Review/i }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByText(/Source: Weekly TINA Review/i)).toBeTruthy();
+    fireEvent.click(screen.getByText("Gửi báo cáo: Q4 cho khách hàng"));
+    const drawer = await screen.findByTestId("task-detail-drawer");
+    fireEvent.click(within(drawer).getByRole("button", { name: "Delete task" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Confirm delete" }));
+    await waitFor(() => expect(screen.queryByText(/Source: Weekly TINA Review/i)).toBeNull());
+    expect(await screen.findByText("Kiểm tra chi phí API")).toBeTruthy();
   });
 
   it("displays tasks from ALL workspaces by default without selecting one, isolates same-path mutations, groups By workspace, and creates into chosen workspace", async () => {
@@ -449,20 +470,18 @@ describe("TasksView Gói B interactive workspace", () => {
 
     render(<TasksView onAskTina={vi.fn()} />);
 
-    // Default Workspace filter is "all" — all 4 tasks from all 4 workspaces appear immediately!
-    expect(await screen.findByRole("heading", { name: "Personal roadmap review" })).toBeTruthy();
-    const listSection = screen.getByRole("region", { name: "Task list" });
-    expect(within(listSection).getByText("Personal roadmap review")).toBeTruthy();
-    expect(within(listSection).getByText("Ship Acme deck")).toBeTruthy();
-    expect(within(listSection).getByText("Deploy shared API")).toBeTruthy();
-    expect(within(listSection).getByText("Quarterly compliance audit")).toBeTruthy();
+    // Default Workspace filter is "all" — all 4 tasks from all 4 workspaces appear immediately on the Board!
+    const board = await screen.findByTestId("tasks-kanban-board");
+    expect(await within(board).findByText("Personal roadmap review")).toBeTruthy();
+    expect(within(board).getByText("Ship Acme deck")).toBeTruthy();
+    expect(within(board).getByText("Deploy shared API")).toBeTruthy();
+    expect(within(board).getByText("Quarterly compliance audit")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Workspace" })).toBeNull();
+    expect(screen.getByText("Showing tasks across all 4 workspaces.")).toBeTruthy();
 
-    const wsSelect = screen.getByRole("combobox", { name: "Workspace" });
-    expect(wsSelect.textContent).toContain("All workspaces (4)");
-
-    // Toggling the colliding-path shared task writes ONLY to eng-syncs (not personal)
-    const engCheckbox = screen.getByRole("checkbox", { name: 'Mark "Deploy shared API" in Engineering Syncs as done' });
-    fireEvent.click(engCheckbox);
+    // Moving the colliding-path shared task writes ONLY to eng-syncs (not personal)
+    fireEvent.click(within(board).getByRole("button", { name: 'Move "Deploy shared API"' }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Done" }));
     await waitFor(() =>
       expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -473,22 +492,24 @@ describe("TasksView Gói B interactive workspace", () => {
         }),
       ),
     );
-    expect(screen.getByRole("checkbox", { name: 'Mark "Personal roadmap review" as done' }).getAttribute("aria-checked")).toBe("false");
+    expect(within(within(board).getByRole("region", { name: "Open column" })).getByText("Personal roadmap review")).toBeTruthy();
 
-    // Read-only shared task checkbox is disabled and hides Edit/Delete when selected
-    const roCheckbox = screen.getByRole("checkbox", { name: 'Mark "Quarterly compliance audit" in ro-team as done' }) as HTMLButtonElement;
-    expect(roCheckbox.disabled).toBe(true);
-    fireEvent.click(screen.getByText("Quarterly compliance audit"));
-    expect(await screen.findByRole("heading", { name: "Quarterly compliance audit" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Edit task" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Delete task" })).toBeNull();
+    // Read-only shared task has no Move trigger and hides Edit/Delete in Drawer
+    expect(within(board).queryByRole("button", { name: 'Move "Quarterly compliance audit"' })).toBeNull();
+    fireEvent.click(within(board).getByText("Quarterly compliance audit"));
+    const roDrawer = await screen.findByTestId("task-detail-drawer");
+    expect(within(roDrawer).getByRole("heading", { name: "Quarterly compliance audit" })).toBeTruthy();
+    expect(within(roDrawer).queryByRole("button", { name: "Edit task" })).toBeNull();
+    expect(within(roDrawer).queryByRole("button", { name: "Delete task" })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
 
-    // Inline + New task lets user pick destination workspace and priority via ui-kit/Select when in All workspaces mode
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
-    chooseSelectOption(screen.getByRole("combobox", { name: "New task priority" }), "Priority: High");
-    chooseSelectOption(screen.getByRole("combobox", { name: "Save new task to workspace" }), "Engineering Syncs");
-    fireEvent.change(screen.getByLabelText("New task title"), { target: { value: "Review shared SLOs" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save task" }));
+    // + New Ticket modal lets user pick destination workspace and priority via ui-kit/Select when in All workspaces mode
+    fireEvent.click(screen.getByRole("button", { name: "New Ticket" }));
+    const createDialog = await screen.findByRole("dialog", { name: "Create ticket" });
+    chooseSelectOption(within(createDialog).getByRole("combobox", { name: "Ticket priority" }), "High");
+    chooseSelectOption(within(createDialog).getByRole("combobox", { name: "Save new ticket to workspace" }), "Engineering Syncs");
+    fireEvent.change(within(createDialog).getByLabelText("Ticket title"), { target: { value: "Review shared SLOs" } });
+    fireEvent.click(within(createDialog).getByRole("button", { name: "Create ticket" }));
     await waitFor(() =>
       expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -499,13 +520,15 @@ describe("TasksView Gói B interactive workspace", () => {
       ),
     );
 
-    // Group By workspace and click Focus workspace on Acme Client
-    fireEvent.click(screen.getByRole("button", { name: "By workspace" }));
+    // Group By workspace swimlane via Swimlanes popover and click Focus workspace on Acme Client
+    fireEvent.click(screen.getByRole("button", { name: "Board swimlanes" }));
+    const lanesDialog = await screen.findByRole("dialog", { name: "Board swimlanes" });
+    fireEvent.click(within(lanesDialog).getByRole("button", { name: "By workspace" }));
     const focusButtons = screen.getAllByRole("button", { name: "Focus workspace" });
     expect(focusButtons.length).toBeGreaterThanOrEqual(4);
     fireEvent.click(focusButtons[1]); // Acme Client (sorted after My workspace)
-    await waitFor(() => expect(wsSelect.textContent).toContain("Acme Client"));
-    expect(await screen.findByRole("heading", { name: "Ship Acme deck" })).toBeTruthy();
+    await waitFor(() => expect(screen.getByText("Workspace: Acme Client")).toBeTruthy());
+    expect(await screen.findByText("Ship Acme deck")).toBeTruthy();
     expect(screen.queryByText("Personal roadmap review")).toBeNull();
   });
 
@@ -520,7 +543,7 @@ describe("TasksView Gói B interactive workspace", () => {
 
     render(<TasksView onAskTina={vi.fn()} />);
 
-    expect(await screen.findByRole("heading", { name: "Gửi báo cáo: Q4 cho khách hàng" })).toBeTruthy();
+    expect(await screen.findByText("Gửi báo cáo: Q4 cho khách hàng")).toBeTruthy();
     expect(screen.getByText(/Some workspaces could not be loaded: broken-team/i)).toBeTruthy();
   });
 });

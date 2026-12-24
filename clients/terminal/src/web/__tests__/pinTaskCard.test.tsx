@@ -208,6 +208,7 @@ describe("TasksView PinTaskCard integration (#1 Task Details & #2 Grouped Cards)
   let docStore: Record<string, string>;
 
   beforeEach(() => {
+    window.localStorage.clear();
     window.history.replaceState(null, "", "/?nav=tasks");
     docStore = {
       [TASK_PATH]: [
@@ -264,23 +265,21 @@ describe("TasksView PinTaskCard integration (#1 Task Details & #2 Grouped Cards)
     mockReadActiveSet.mockReset().mockResolvedValue({ subject: "1", active: [] });
   });
 
-  it("supports inline subtask toggling (with auto-Done), inline add subtask, Priority/Status pills, and By meeting group card", async () => {
+  it("supports inline subtask toggling (with auto-Done), inline add subtask, Priority/Status selects, and By meeting swimlane", async () => {
     render(<TasksView onAskTina={vi.fn()} />);
 
-    const detailCard = await screen.findByTestId("task-detail-pin-card");
-    expect(within(detailCard).getByRole("heading", { level: 2, name: "Design System Rollout" })).toBeTruthy();
+    const board = await screen.findByTestId("tasks-kanban-board");
+    fireEvent.click(within(board).getByRole("button", { name: /#80.*Design System Rollout/i }));
+    const drawer = await screen.findByTestId("task-detail-drawer");
+    expect(within(drawer).getByRole("heading", { level: 2, name: "Design System Rollout" })).toBeTruthy();
+    expect(within(drawer).getByText("1/2")).toBeTruthy();
 
-    // Progress starts at 1 of 2 (50%)
-    const progress = within(detailCard).getByRole("progressbar", { name: "Subtask progress" });
-    expect(progress.getAttribute("aria-valuenow")).toBe("50");
-    expect(progress.textContent).toContain("1 of 2");
+    // Assignees rendered as chips
+    expect(within(drawer).getByText("Quang Thanh")).toBeTruthy();
+    expect(within(drawer).getByText("Lan")).toBeTruthy();
 
-    // Assignees rendered as People chips
-    expect(within(detailCard).getByText("Quang Thanh")).toBeTruthy();
-    expect(within(detailCard).getByText("Lan")).toBeTruthy();
-
-    // Tick the last remaining subtask -> progress hits 100% and status auto-switches to Done
-    fireEvent.click(within(detailCard).getByRole("checkbox", { name: 'Mark subtask "Documentation" as done' }));
+    // Tick the last remaining subtask -> count hits 2/2 and status auto-switches to Done
+    fireEvent.click(within(drawer).getByRole("checkbox", { name: 'Mark subtask "Documentation" as done' }));
     await waitFor(() =>
       expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -290,39 +289,35 @@ describe("TasksView PinTaskCard integration (#1 Task Details & #2 Grouped Cards)
       ),
     );
     await waitFor(() => {
-      expect(within(detailCard).getByRole("progressbar", { name: "Subtask progress" }).getAttribute("aria-valuenow")).toBe("100");
-      expect(within(detailCard).getByRole("button", { name: "Status: Done" })).toBeTruthy();
+      expect(within(drawer).getByText("2/2")).toBeTruthy();
+      expect(within(drawer).getByRole("combobox", { name: "Task status" }).textContent).toContain("Done");
     });
 
     // Add a new subtask inline -> appends checkbox and reopens status to In Progress
-    fireEvent.change(within(detailCard).getByLabelText("Add subtask"), { target: { value: "Publish release notes" } });
-    fireEvent.click(within(detailCard).getByRole("button", { name: "Add" }));
-    expect(await within(detailCard).findByText("Publish release notes")).toBeTruthy();
+    fireEvent.change(within(drawer).getByLabelText("Add subtask"), { target: { value: "Publish release notes" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add" }));
+    expect(await within(drawer).findByText("Publish release notes")).toBeTruthy();
     await waitFor(() => {
-      expect(within(detailCard).getByRole("button", { name: "Status: In Progress" })).toBeTruthy();
+      expect(within(drawer).getByRole("combobox", { name: "Task status" }).textContent).toContain("In Progress");
     });
 
-    // Inline Priority pill updates YAML frontmatter directly without opening Edit form
-    fireEvent.click(within(detailCard).getByRole("button", { name: "Priority: High" }));
-    fireEvent.click(within(detailCard).getByRole("menuitemradio", { name: "Urgent" }));
+    // Inline Priority select updates YAML frontmatter directly without opening Edit form
+    const prioTrigger = within(drawer).getByRole("combobox", { name: "Task priority" });
+    fireEvent.keyDown(prioTrigger, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Urgent" }));
     await waitFor(() => {
-      expect(within(detailCard).getByRole("button", { name: "Priority: Urgent" })).toBeTruthy();
+      expect(within(drawer).getByRole("combobox", { name: "Task priority" }).textContent).toContain("Urgent");
       expect(docStore[TASK_PATH]).toContain("priority: urgent");
     });
 
-    // Switch to "By meeting" -> renders PinTaskCard group with progress + People + bulk Mark all complete
-    fireEvent.click(screen.getByRole("button", { name: "By meeting" }));
-    const groupCard = await screen.findByTestId("task-group-card-meeting:80");
-    expect(within(groupCard).getByRole("heading", { level: 3, name: "Product Weekly" })).toBeTruthy();
-    const groupPeople = within(groupCard).getByRole("list", { name: "Assignees" });
-    expect(within(groupPeople).getByText("Minh")).toBeTruthy();
-    expect(within(groupCard).getByRole("button", { name: "Open meeting" })).toBeTruthy();
-
-    fireEvent.click(within(groupCard).getByRole("button", { name: "More options for Product Weekly" }));
-    fireEvent.click(within(groupCard).getByRole("menuitem", { name: "Mark all complete" }));
-    await waitFor(() => {
-      expect(within(groupCard).getByRole("progressbar", { name: "Product Weekly progress" }).getAttribute("aria-valuenow")).toBe("100");
-    });
+    // Close drawer and switch to "By meeting" swimlane via Swimlanes popover -> renders meeting swimlane with Open meeting button
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Board swimlanes" }));
+    const lanesDialog = await screen.findByRole("dialog", { name: "Board swimlanes" });
+    fireEvent.click(within(lanesDialog).getByRole("button", { name: "By meeting" }));
+    const swimlane = await screen.findByTestId("swimlane-meeting:80");
+    expect(within(swimlane).getByRole("button", { name: /^Product Weekly/ })).toBeTruthy();
+    expect(within(swimlane).getByRole("button", { name: "Open meeting" })).toBeTruthy();
   });
 });
 

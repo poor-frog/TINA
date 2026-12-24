@@ -6,6 +6,7 @@ import styles from "./dateTimePicker.module.css";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const DATE_FORMAT = { weekday: "short", month: "short", day: "numeric", year: "numeric" } as const;
+const SHORT_DATE_FORMAT = { month: "short", day: "numeric", year: "numeric" } as const;
 
 function dayAt(date: Date, offset = 0): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset, 12);
@@ -17,6 +18,28 @@ function sameDay(a: Date, b: Date): boolean {
 
 function timeText(date: Date): string {
   return [date.getHours(), date.getMinutes()].map((part) => String(part).padStart(2, "0")).join(":");
+}
+
+function toIsoDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function parseDateValue(raw: string | null | undefined, dateOnly: boolean): Date | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (dateOnly) {
+    const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+    if (iso) {
+      const parsed = new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), 12);
+      return Number.isFinite(parsed.getTime()) ? parsed : null;
+    }
+  }
+  const parsed = new Date(trimmed);
+  return Number.isFinite(parsed.getTime()) ? parsed : null;
 }
 
 function shiftMonth(date: Date, amount: number): Date {
@@ -39,17 +62,31 @@ export function DateTimePicker({
   onOpenChange,
   disabled,
   id,
-  placeholder = "Pick a time",
+  ariaLabel,
+  mode = "datetime",
+  compact = false,
+  placement = "inline",
+  allowPast,
+  placeholder,
 }: {
   value?: string | null;
-  onChange: (iso: string) => void;
+  onChange: (value: string) => void;
   onClear?: () => void;
   onOpenChange?: (open: boolean) => void;
   disabled?: boolean;
   id?: string;
+  ariaLabel?: string;
+  mode?: "datetime" | "date";
+  compact?: boolean;
+  placement?: "inline" | "above";
+  allowPast?: boolean;
   placeholder?: string;
 }) {
+  const dateOnly = mode === "date";
+  const allowPastDates = allowPast ?? dateOnly;
+  const resolvedPlaceholder = placeholder ?? (dateOnly ? "Due date" : "Pick a time");
   const panelId = useId();
+  const rootRef = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const dayButton = useRef<HTMLButtonElement>(null);
   const timeInput = useRef<HTMLInputElement>(null);
@@ -59,8 +96,7 @@ export function DateTimePicker({
   const [focusDate, setFocusDate] = useState(date);
   const [time, setTime] = useState("");
   const [error, setError] = useState("");
-  const parsed = value ? new Date(value) : null;
-  const selected = parsed && Number.isFinite(parsed.getTime()) ? parsed : null;
+  const selected = parseDateValue(value, dateOnly);
   const now = new Date();
   const today = dayAt(now);
   const first = new Date(focusDate.getFullYear(), focusDate.getMonth(), 1, 12);
@@ -79,6 +115,18 @@ export function DateTimePicker({
     }
   }, [focusDate, open]);
 
+  useEffect(() => {
+    if (!open || placement !== "above") return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && rootRef.current?.contains(target)) return;
+      setOpen(false);
+      onOpenChange?.(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [onOpenChange, open, placement]);
+
   const close = () => {
     setOpen(false);
     onOpenChange?.(false);
@@ -90,7 +138,9 @@ export function DateTimePicker({
       close();
       return;
     }
-    const base = selected && selected >= now ? selected : new Date(now.getTime() + 60 * 60 * 1000);
+    const base = dateOnly
+      ? (selected ?? today)
+      : (selected && selected >= now ? selected : new Date(now.getTime() + 60 * 60 * 1000));
     const day = dayAt(base);
     setDate(day);
     setFocusDate(day);
@@ -102,6 +152,11 @@ export function DateTimePicker({
   };
 
   const apply = () => {
+    if (dateOnly) {
+      onChange(toIsoDate(date));
+      close();
+      return;
+    }
     if (!match || !candidate) {
       setError("Enter a time from 00:00 to 23:59.");
     } else if (timeText(candidate) !== match[1] + ":" + match[2]) {
@@ -127,48 +182,73 @@ export function DateTimePicker({
     if (!next) return;
     event.preventDefault();
     event.stopPropagation();
-    const target = next < today ? today : next;
+    const target = !allowPastDates && next < today ? today : next;
     if (sameDay(target, focusDate)) return;
     focusDayOnRender.current = true;
     setFocusDate(target);
   };
 
+  const triggerText = selected
+    ? dateOnly
+      ? selected.toLocaleDateString(undefined, SHORT_DATE_FORMAT)
+      : selected.toLocaleDateString(undefined, DATE_FORMAT) + ", " + timeText(selected)
+    : resolvedPlaceholder;
+
   return (
-    <div className={styles.root} onKeyDown={(event) => {
-      if (open && event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
-      }
-    }}>
+    <div
+      ref={rootRef}
+      className={`${styles.root} ${compact ? styles.compact : ""} ${placement === "above" ? styles.anchorRoot : ""}`}
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+        }
+      }}
+    >
       <button
         ref={trigger}
         id={id}
         type="button"
-        className={styles.trigger}
+        className={`${styles.trigger} ${compact ? styles.triggerCompact : ""}`}
+        data-has-value={selected ? "true" : undefined}
         disabled={disabled}
+        aria-label={ariaLabel}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        aria-describedby={panelId + "-zone"}
+        aria-describedby={!dateOnly && !compact ? panelId + "-zone" : undefined}
         onClick={toggle}
       >
-        <span>{selected ? selected.toLocaleDateString(undefined, DATE_FORMAT) + ", " + timeText(selected) : placeholder}</span>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-          <rect x="3" y="5" width="18" height="16" rx="2" />
-          <path d="M3 10h18M8 3v4m8-4v4" />
-        </svg>
+        {compact && (
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="16" rx="2" />
+            <path d="M3 10h18M8 3v4m8-4v4" />
+          </svg>
+        )}
+        <span>{triggerText}</span>
+        {!compact && (
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="16" rx="2" />
+            <path d="M3 10h18M8 3v4m8-4v4" />
+          </svg>
+        )}
       </button>
-      <p id={panelId + "-zone"} className={styles.zone}>{timeZoneText(selected ?? now)}</p>
+      {!dateOnly && !compact && <p id={panelId + "-zone"} className={styles.zone}>{timeZoneText(selected ?? now)}</p>}
 
       {open && (
-        <div id={panelId} className={styles.panel} role="group" aria-label="Pick date and time">
-          <div className={styles.layout}>
+        <div
+          id={panelId}
+          className={`${styles.panel} ${placement === "above" ? styles.panelAbove : ""}`}
+          role="group"
+          aria-label={dateOnly ? "Pick due date" : "Pick date and time"}
+        >
+          <div className={dateOnly ? styles.layoutDateOnly : styles.layout}>
             <div className={styles.calendar}>
               <div className={styles.month}>
                 <strong aria-live="polite">{first.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</strong>
-                <button type="button" aria-label="Previous month" disabled={prevMonth < today} onClick={() => {
+                <button type="button" aria-label="Previous month" disabled={!allowPastDates && prevMonth < today} onClick={() => {
                   const previous = shiftMonth(focusDate, -1);
-                  setFocusDate(previous < today ? today : previous);
+                  setFocusDate(!allowPastDates && previous < today ? today : previous);
                 }}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
                 </button>
@@ -189,7 +269,7 @@ export function DateTimePicker({
                       key={i}
                       ref={focused ? dayButton : undefined}
                       type="button"
-                      disabled={day < today}
+                      disabled={!allowPastDates && day < today}
                       tabIndex={focused ? 0 : -1}
                       aria-label={day.toLocaleDateString(undefined, DATE_FORMAT)}
                       aria-current={sameDay(day, today) ? "date" : undefined}
@@ -199,6 +279,10 @@ export function DateTimePicker({
                         setDate(day);
                         setFocusDate(day);
                         setError("");
+                        if (dateOnly) {
+                          onChange(toIsoDate(day));
+                          close();
+                        }
                       }}
                     >
                       {day.getDate()}
@@ -207,47 +291,69 @@ export function DateTimePicker({
                 })}
               </div>
             </div>
-            <div className={styles.time}>
-              <label htmlFor={panelId + "-time"}>Time</label>
-              <input
-                ref={timeInput}
-                id={panelId + "-time"}
-                type="text"
-                inputMode="numeric"
-                autoComplete="off"
-                placeholder="HH:mm"
-                maxLength={5}
-                value={time}
-                aria-invalid={Boolean(error)}
-                aria-describedby={panelId + "-hint" + (error ? " " + panelId + "-error" : "")}
-                onChange={(event) => {
-                  setTime(event.currentTarget.value);
-                  setError("");
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    apply();
-                  }
-                }}
-              />
-              <p id={panelId + "-hint"} className={styles.zone}>24-hour time, for example 09:07.</p>
-              {candidate && timeZoneText(candidate) !== timeZoneText(selected ?? now) && (
-                <p className={styles.zone}>{timeZoneText(candidate)}</p>
-              )}
-              {error && <p id={panelId + "-error"} role="alert" className={styles.error}>{error}</p>}
-            </div>
-          </div>
-          <div className={styles.actions}>
-            {onClear && selected && (
-              <button type="button" className={styles.clear} onClick={() => {
-                onClear();
-                close();
-              }}>Clear time</button>
+            {!dateOnly && (
+              <div className={styles.time}>
+                <label htmlFor={panelId + "-time"}>Time</label>
+                <input
+                  ref={timeInput}
+                  id={panelId + "-time"}
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="HH:mm"
+                  maxLength={5}
+                  value={time}
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={panelId + "-hint" + (error ? " " + panelId + "-error" : "")}
+                  onChange={(event) => {
+                    setTime(event.currentTarget.value);
+                    setError("");
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      apply();
+                    }
+                  }}
+                />
+                <p id={panelId + "-hint"} className={styles.zone}>24-hour time, for example 09:07.</p>
+                {candidate && timeZoneText(candidate) !== timeZoneText(selected ?? now) && (
+                  <p className={styles.zone}>{timeZoneText(candidate)}</p>
+                )}
+                {error && <p id={panelId + "-error"} role="alert" className={styles.error}>{error}</p>}
+              </div>
             )}
-            <button type="button" onClick={close}>Cancel time selection</button>
-            <button type="button" className={styles.apply} onClick={apply}>Use date and time</button>
           </div>
+          {dateOnly ? (
+            <div className={`${styles.actions} ${styles.actionsCompact}`}>
+              <button
+                type="button"
+                onClick={() => {
+                  onChange(toIsoDate(today));
+                  close();
+                }}
+              >
+                Today
+              </button>
+              {onClear && selected && (
+                <button type="button" className={styles.clear} onClick={() => {
+                  onClear();
+                  close();
+                }}>Clear</button>
+              )}
+            </div>
+          ) : (
+            <div className={styles.actions}>
+              {onClear && selected && (
+                <button type="button" className={styles.clear} onClick={() => {
+                  onClear();
+                  close();
+                }}>Clear time</button>
+              )}
+              <button type="button" onClick={close}>Cancel time selection</button>
+              <button type="button" className={styles.apply} onClick={apply}>Use date and time</button>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1,0 +1,335 @@
+/* Hallmark · component: create ticket modal · scope: app · genre: modern-minimal · theme: TINA Obsidian Teal · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · BoardUI 560px rounded-3xl create dialog with borderless auto-growing title/description and compact inline property pills. */
+
+.overlay {
+  --cm-ring: color-mix(in srgb, var(--tw-mint) 60%, transparent);
+  --cm-scrim: color-mix(in srgb, var(--tw-bg) 56%, transparent);
+  --cm-shadow:
+    0 24px 60px -16px color-mix(in srgb, var(--tw-bg) 82%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--tw-text) 6%, transparent);
+
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 20px 20px 24px;
+}
+
+.backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--cm-scrim);
+  backdrop-filter: blur(4px);
+}
+
+.panel {
+  position: relative;
+  z-index: 1;
+  width: min(560px, 100%);
+  max-height: calc(100dvh - 56px);
+  overflow: visible;
+  border-radius: 24px;
+  border: 1px solid var(--tw-line-strong);
+  background: var(--tw-card);
+  color: var(--tw-text);
+  box-shadow: var(--cm-shadow);
+  padding: 18px 20px 16px;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+}
+
+.topSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--tw-text-3);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.crumbWorkspace {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crumbSep {
+  flex: none;
+  color: var(--tw-text-4);
+}
+
+.crumbCurrent {
+  flex: none;
+  white-space: nowrap;
+  color: var(--tw-text-2);
+}
+
+.closeBtn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tw-text) 8%, transparent);
+  color: var(--tw-text-3);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.closeBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tw-text) 14%, transparent);
+  color: var(--tw-text);
+}
+
+.closeBtn:focus-visible {
+  outline: 2px solid var(--cm-ring);
+  outline-offset: 2px;
+}
+
+.copyFields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.autoGrowTitle,
+.autoGrowNote {
+  position: relative;
+  display: grid;
+}
+
+.autoGrowTitle {
+  font-family: var(--tw-font-display);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.autoGrowNote {
+  max-height: 200px;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+.autoGrowMirror {
+  visibility: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-height: 24px;
+}
+
+.autoGrowNote .autoGrowMirror {
+  min-height: 44px;
+}
+
+.titleInput,
+.noteInput {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  resize: none;
+  outline: none;
+}
+
+.titleInput {
+  color: var(--tw-text);
+  overflow: hidden;
+}
+
+.titleInput::placeholder {
+  color: var(--tw-text-3);
+}
+
+.noteInput {
+  color: var(--tw-text-2);
+  overflow-y: auto;
+}
+
+.noteInput::placeholder {
+  color: var(--tw-text-4);
+}
+
+:global(.tina-web) .titleInput:focus,
+:global(.tina-web) .titleInput:focus-visible,
+:global(.tina-web) .noteInput:focus,
+:global(.tina-web) .noteInput:focus-visible {
+  outline: none;
+}
+
+.bottomSection {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.propRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pillSelectField {
+  min-width: 0;
+}
+
+.pillSelectField button.pillSelectTrigger {
+  min-height: 30px;
+  padding-inline: 10px;
+  border-radius: 9px;
+  border-color: var(--tw-line);
+  background: color-mix(in srgb, var(--tw-text) 4%, transparent);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.pillSelectField button.pillSelectTrigger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tw-text) 8%, transparent);
+  border-color: var(--tw-line-strong);
+}
+
+.pillSelectField button.pillSelectMuted {
+  color: var(--tw-text-3);
+}
+
+.pillLeadingIcon {
+  flex: none;
+  display: block;
+  color: var(--tw-text-3);
+}
+
+.inlinePillField {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--tw-line);
+  background: color-mix(in srgb, var(--tw-text) 4%, transparent);
+  color: var(--tw-text-2);
+  font-size: 12.5px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.inlinePillField:hover {
+  border-color: var(--tw-line-strong);
+  background: color-mix(in srgb, var(--tw-text) 7%, transparent);
+}
+
+.inlinePillField:focus-within {
+  border-color: var(--tw-mint);
+}
+
+.inlinePillIcon {
+  flex: none;
+  color: var(--tw-text-3);
+}
+
+.inlinePillInput {
+  border: 0;
+  background: transparent;
+  color: var(--tw-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  outline: none;
+  min-width: 0;
+  width: 96px;
+}
+
+.inlinePillInput::placeholder {
+  color: var(--tw-text-3);
+  font-weight: 400;
+}
+
+:global(.tina-web) .inlinePillInput:focus,
+:global(.tina-web) .inlinePillInput:focus-visible {
+  outline: none;
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--tw-line-soft);
+}
+
+.shortcutHint {
+  color: var(--tw-text-4);
+  font-size: 12px;
+}
+
+.footerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+:global(html[data-theme="light"]) .overlay {
+  --cm-scrim: color-mix(in srgb, var(--tw-text) 24%, transparent);
+  --cm-shadow:
+    0 24px 60px -16px color-mix(in srgb, var(--tw-text) 22%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--tw-text) 8%, transparent);
+}
+
+@media (max-width: 600px) {
+  .overlay {
+    padding: 12px 12px 16px;
+  }
+
+  .panel {
+    border-radius: 20px;
+    padding: 16px;
+  }
+
+  .form {
+    gap: 24px;
+  }
+
+  .shortcutHint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .closeBtn,
+  .inlinePillField {
+    transition: none;
+  }
+}
