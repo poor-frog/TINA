@@ -285,6 +285,43 @@ test('Teams microphone control handles #microphone-button, data-tid toggle-mute,
       assert.equal(clicks, 0);
       assert.equal(spoken, 0);
     }
+
+    // 4. Teams ignores remote participant / speaker mute controls and handles "Bỏ tắt tiếng"
+    {
+      let on = false, clicks = 0, decoyClicks = 0, spoken = 0;
+      const remoteMute = {
+        disabled: false,
+        getAttribute: (name: string) => (name === 'aria-label' ? 'Mute Alice Smith' : null),
+        click() { decoyClicks++; },
+      };
+      const speakerMute = {
+        disabled: false,
+        getAttribute: (name: string) => (name === 'aria-label' ? 'Mute speaker' : null),
+        click() { decoyClicks++; },
+      };
+      const hiddenDirect = {
+        disabled: false,
+        getAttribute: () => null,
+        click() { decoyClicks++; },
+      };
+      const viUnmute = {
+        disabled: false,
+        getAttribute(name: string) { return name === 'aria-label' ? (on ? 'Tắt tiếng micrô' : 'Bỏ tắt tiếng micrô') : null; },
+        click() { clicks++; on = !on; },
+      };
+      (globalThis as any).document = {
+        querySelector: (sel: string) => (sel === '#microphone-button' ? hiddenDirect : null),
+        querySelectorAll: () => [remoteMute, speakerMute, viUnmute],
+      };
+      const page = { async evaluate(fn: any, arg: any) { return fn(arg); } };
+      const controller = createSpeakController(page as any, { platform: 'teams', voiceAgentEnabled: true } as any,
+        () => ({ async speak() { assert(on); spoken++; return 'completed'; }, stop() {} }));
+      assert.equal(await controller.speak('Chào Teams'), 'completed');
+      assert.equal(spoken, 1);
+      assert.equal(clicks, 2);
+      assert.equal(decoyClicks, 0);
+      assert.equal(on, false);
+    }
   } finally {
     (globalThis as any).document = previous;
   }

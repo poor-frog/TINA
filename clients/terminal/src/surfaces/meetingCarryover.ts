@@ -115,7 +115,7 @@ export function normalizeSeriesTitle(raw: string | null | undefined): string {
   s = s.replace(/(?:^|\s)#\d+\b/g, " ");
   // Strip platform fallback prefixes ("google meet · xxx-xxxx-xxx", "microsoft teams · <id>", "teams · <id>")
   s = s.replace(/^google\s+meet\s*[·:-]\s*[a-z]{3}-[a-z]{4}-[a-z]{3}$/i, "");
-  s = s.replace(/^(?:microsoft\s+)?teams\s*[·:-]\s*[^\s]+$/i, "");
+  s = s.replace(/^(?:microsoft\s+)?teams\s*[·:-]\s*(?:19:meeting_[^@\s]+@thread\.v2|\d{6,})$/i, "");
   s = s.replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
   if (s.length < 4 || GENERIC_SERIES_TITLES.has(s)) return "";
   return s;

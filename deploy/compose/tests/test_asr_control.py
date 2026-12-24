@@ -226,3 +226,43 @@ class ControlTests(unittest.TestCase):
             self.assertFalse(workers.running["viegem"])
             self.assertIn(("start", "nvidia"), workers.calls)
             self.assertIn(("stop", "viegem"), workers.calls)
+
+    def test_remote_nvidia_credential_never_falls_back_to_viegem_token_and_uses_db_settings(self):
+        selected = SimpleNamespace(
+            services={"admin-api": {"environment": {"TINA_VIEGEM_TOKEN": "cpu-secret", "INTERNAL_API_SECRET": "internal"}}},
+            viegem_device="disabled",
+            endpoint=lambda name, port: "http://admin-api:8001" if name == "admin-api" else "",
+        )
+        workers = control.Workers(selected)
+        db_reply = {"value": {"nvidia_url": "https://gpu.example.test:8083", "nvidia_token": "gpu-db-secret"}}
+        with patch.object(control, "request_json", return_value=db_reply):
+            self.assertEqual(workers.endpoint("nvidia"), "https://gpu.example.test:8083")
+            self.assertEqual(workers.credential("nvidia"), "gpu-db-secret")
+        with patch.object(control, "request_json", return_value={"value": {}}):
+            self.assertEqual(workers.credential("nvidia"), "")
+        self.assertEqual(control._host_url("http://host.docker.internal:8083/v1"), "http://127.0.0.1:8083/v1")
+        self.assertEqual(control._host_url("http://host.docker.internal.evil.test:8083"), "http://host.docker.internal.evil.test:8083")
+
+    def test_unexpected_local_worker_raises_and_remote_health_requires_ok_status(self):
+        selected_local = SimpleNamespace(
+            services={"viegem": {}, "admin-api": {"environment": {}}},
+            viegem_device="cpu",
+            endpoint=lambda name, port: "http://127.0.0.1:18005",
+        )
+        with patch.object(control, "request_json", return_value={"model": {"asr_model": "other-model"}}):
+            with self.assertRaises(control.ControlError):
+                control.Workers(selected_local).status("viegem")
+
+        selected_remote = SimpleNamespace(
+            services={"admin-api": {"environment": {"TINA_NVIDIA_URL": "https://gpu.example.test"}}},
+            viegem_device="disabled",
+            endpoint=lambda name, port: "",
+        )
+        with patch.object(control, "request_json", side_effect=[control.ControlError(503, "no status"), {"status": "loading"}]):
+            loading = control.Workers(selected_remote).status("nvidia")
+            self.assertFalse(loading["running"])
+            self.assertFalse(loading["ready"])
+        with patch.object(control, "request_json", side_effect=[control.ControlError(503, "no status"), {"status": "ok"}]):
+            ready = control.Workers(selected_remote).status("nvidia")
+            self.assertTrue(ready["running"])
+            self.assertTrue(ready["ready"])

@@ -1,15 +1,36 @@
 """Account-scoped control for the ASR workers on the separate Speech EC2 instance."""
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from asr_control import ControlError, ControlServer, Controller, handler, request_json
 from preflight import audio_probe_body
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ControlError(503, "ASR endpoint must not redirect")
+
+
+def _reject_metadata_url(url):
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.scheme not in ("http", "https") or not host:
+        raise ControlError(422, "ASR worker URL must use http or https")
+    if host in ("metadata.google.internal", "metadata"):
+        raise ControlError(422, "ASR worker URL may not target instance metadata")
+    try:
+        if ipaddress.ip_address(host).is_link_local:
+            raise ControlError(422, "ASR worker URL may not target link-local addresses")
+    except ValueError:
+        pass
+    return url.rstrip("/")
 
 SECRET = os.environ["TINA_INTERNAL_API_SECRET"]
 ADMIN_URL = os.environ.get("ADMIN_API_URL", "http://admin-api:8001").rstrip("/")
@@ -53,7 +74,7 @@ class RemoteWorkers:
         url, token = settings.get(backend + "_url"), settings.get(backend + "_token")
         if not url or not token:
             raise ControlError(422, "Configure the ASR worker URL and token in Global defaults")
-        return url.rstrip("/"), token
+        return _reject_metadata_url(url), token
 
     def status(self, backend):
         default_device = DEFAULT_DEVICES.get(backend, "cpu")
@@ -61,20 +82,23 @@ class RemoteWorkers:
             url, _ = self.configuration(backend)
             try:
                 data = request_json(url + "/status", timeout=4)
-                model = data.get("model") or {}
-                if backend == "viegem" and model.get("asr_model") != MODELS[backend]:
-                    raise ControlError(503, "Unexpected worker on the ASR endpoint")
-                if isinstance(model, dict) and model.get("asr_model"):
-                    draining = bool(data.get("draining"))
-                    return {
-                        "running": True, "ready": not draining,
-                        "device": model.get("device", default_device), "draining": draining,
-                    }
+                model = data.get("model") if isinstance(data, dict) else None
+                if isinstance(model, dict):
+                    if backend == "viegem" and model.get("asr_model") != MODELS[backend]:
+                        raise ControlError(503, "Unexpected worker on the ASR endpoint")
+                    if model.get("asr_model"):
+                        draining = bool(data.get("draining"))
+                        return {
+                            "running": True, "ready": not draining,
+                            "device": model.get("device", default_device), "draining": draining,
+                        }
             except ControlError:
                 if backend == "viegem":
                     raise
-            request_json(url + "/health", timeout=4)
-            return {"running": True, "ready": True, "device": default_device, "draining": False}
+            health = request_json(url + "/health", timeout=4)
+            if isinstance(health, dict) and health.get("status") == "ok":
+                return {"running": True, "ready": True, "device": default_device, "draining": False}
+            return {"running": False, "ready": False, "device": default_device}
         except ControlError:
             return {"running": False, "ready": False, "device": default_device}
 
@@ -87,10 +111,11 @@ class RemoteWorkers:
             url + "/v1/audio/transcriptions", data=body,
             headers={"Authorization": "Bearer " + token, "Content-Type": content_type}, method="POST",
         )
+        opener = urllib.request.build_opener(_NoRedirect())
         try:
-            with urllib.request.urlopen(request, timeout=35) as response:
+            with opener.open(request, timeout=35) as response:
                 reply = json.load(response)
-            if not isinstance(reply.get("text"), str):
+            if not isinstance(reply, dict) or not isinstance(reply.get("text"), str):
                 raise ControlError(503, "ASR audio probe returned invalid data")
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
             raise ControlError(503, "ASR authenticated audio probe failed") from None

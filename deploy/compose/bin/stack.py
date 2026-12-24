@@ -479,12 +479,14 @@ class Stack:
         self.compose(*command, 'meeting-voice-models', '-c', verify, capture=True)
 
     def verify_viegem_cuda(self):
-        if self.viegem_device != "cuda" or self._cuda_verified:
+        has_cuda_service = "viegem-cuda" in self.services
+        if (self.viegem_device != "cuda" and not has_cuda_service) or self._cuda_verified:
             return
+        service = "viegem-cuda" if (self.viegem_device != "cuda" and has_cuda_service) else "viegem"
         code = ("import torch; assert torch.cuda.is_available(), 'CUDA unavailable'; "
                 "x=torch.ones((2,2),device='cuda'); assert (x@x).sum().item()==8; torch.cuda.synchronize()")
         probe = run(["docker", "run", "--rm", "--gpus", "all", "--entrypoint", "python",
-                     self.services["viegem"]["image"], "-c", code], env=self.env, capture=True, check=False)
+                     self.services[service]["image"], "-c", code], env=self.env, capture=True, check=False)
         if probe.returncode:
             raise StackError("The pinned VieGem CUDA image could not compute on the GPU; check GPU/driver compatibility. No CPU fallback was used.")
         self._cuda_verified = True

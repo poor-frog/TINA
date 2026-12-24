@@ -12,12 +12,12 @@ export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boole
       if (muted === 'true' || muted === 'false') return muted === 'false';
     }
     if (platform === 'teams') {
-      // Teams also renders remote/all-participant mute buttons; exclude them from self-mic matching.
-      if (/everyone|all participants|participant|attendee|người dự|người tham gia|tất cả mọi người/.test(label)) return undefined;
+      // Teams also renders remote/all-participant and speaker/audio mute buttons; exclude them from self-mic matching.
+      if (/everyone|all participants|participant|attendee|speaker|audio\b|người dự|người tham gia|tất cả mọi người|\bloa\b|âm thanh/.test(label)) return undefined;
       const muted = button.getAttribute('data-is-muted');
       if (muted === 'true' || muted === 'false') return muted === 'false';
     }
-    if (/\bunmute\b|turn on.*microphone|enable microphone|bật tiếng|bật mic|mở tiếng|mở mic/.test(label)) return false;
+    if (/\bunmute\b|turn on.*microphone|enable microphone|bỏ tắt tiếng|bật tiếng|bật mic|mở tiếng|mở mic/.test(label)) return false;
     if (!/\btoggle\b/.test(label) && (/\bmute\b|turn off.*microphone|disable microphone|tắt tiếng|tắt mic/.test(label))) return true;
     return undefined;
   };
@@ -30,12 +30,19 @@ export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boole
         'button[id*="microphone-button"]',
       ]) {
         const direct = doc?.querySelector?.(selector);
-        if (direct) return direct;
+        if (direct && readState(direct) !== undefined) return direct;
       }
-      return Array.from(doc?.querySelectorAll?.('[role="button"],button') ?? [])
-        .find((candidate: any) => /microphone|mic\b|micrô|mute|unmute|tắt tiếng|bật tiếng/i.test(
-          `${candidate.getAttribute('aria-label') ?? ''} ${candidate.getAttribute('title') ?? ''}`,
-        ) && readState(candidate) !== undefined);
+      const fallback = Array.from(doc?.querySelectorAll?.('[role="button"],button') ?? [])
+        .filter((candidate: any) => {
+          const text = `${candidate.getAttribute('aria-label') ?? ''} ${candidate.getAttribute('title') ?? ''}`;
+          if (!/microphone|mic\b|micrô|mute|unmute|tắt tiếng|bật tiếng|bỏ tắt tiếng/i.test(text)) return false;
+          if (/^(?:mute|unmute|tắt tiếng|bật tiếng|bỏ tắt tiếng)\s+\S+/i.test(text.trim()) && !/mic|micro|microphone|my\b|của tôi/i.test(text)) {
+            return false;
+          }
+          return readState(candidate) !== undefined;
+        });
+      return fallback.find((el: any) => el.closest?.('[role="toolbar"],[data-tid*="calling-toolbar"],[id*="toolbar"]'))
+        ?? fallback[0];
     }
     if (platform === 'zoom') return doc?.querySelector('.join-audio-container__btn');
     return Array.from(doc?.querySelectorAll('[role="button"],button') ?? [])

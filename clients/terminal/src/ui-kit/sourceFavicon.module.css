@@ -77,7 +77,7 @@
 }
 
 :global(html[data-theme="light"]) .loaded {
-  background: rgb(255, 255, 255) !important;
+  background: var(--surface) !important;
   border-color: rgba(15, 23, 42, 0.12);
 }
 

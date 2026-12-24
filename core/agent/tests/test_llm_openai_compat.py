@@ -139,7 +139,15 @@ def test_missing_model_fails_loud(monkeypatch):
     assert "TINA_LLM_MODEL" in str(exc.value)
 
 
-def test_gemini_openai_compat_uses_reasoning_effort_none_instead_of_chat_template_kwargs():
+@pytest.mark.parametrize(
+    "model,expected",
+    [
+        ("gemini-2.5-flash", {"reasoning_effort": "none"}),
+        ("gemini-3.1-flash-lite", {"reasoning_effort": "low"}),
+        ("gemini-2.5-pro", {}),
+    ],
+)
+def test_gemini_openai_compat_selects_model_safe_reasoning_effort(model, expected):
     seen = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -149,11 +157,14 @@ def test_gemini_openai_compat_uses_reasoning_effort_none_instead_of_chat_templat
     adapter = OpenAICompatCompletion(
         base_url="https://generativelanguage.googleapis.com/v1beta/openai",
         api_key="sk-test",
-        model="gemini-3.1-flash-lite",
+        model=model,
         disable_thinking=True,
         transport=httpx.MockTransport(handler),
     )
     assert adapter.complete("Xin chào").text == "Hello"
     assert len(seen) == 1
-    assert seen[0].get("reasoning_effort") == "none"
     assert "chat_template_kwargs" not in seen[0]
+    if "reasoning_effort" in expected:
+        assert seen[0].get("reasoning_effort") == expected["reasoning_effort"]
+    else:
+        assert "reasoning_effort" not in seen[0]

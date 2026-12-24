@@ -53,6 +53,10 @@ def _no_thinking_hint(base_url: str, model: str) -> dict:
             return {"reasoning_effort": "low"}
         return {}
     if host.endswith("generativelanguage.googleapis.com"):
+        if "-pro" in low_model:
+            return {}
+        if "gemini-3" in low_model:
+            return {"reasoning_effort": "low"}
         return {"reasoning_effort": "none"}
     return {"chat_template_kwargs": {"enable_thinking": False}}
 

@@ -67,9 +67,20 @@ def build_voice_settings_router(redis, client_factory=httpx.AsyncClient, repo=No
         if repo is not None and store is not None:
             from .voice import KwsStatus
             from pydantic import ValidationError
-            rows = await store.list_meetings(user, status=['active'], limit=20, slim=True)
+            rows = []
+            for plat in ('google_meet', 'teams'):
+                rows.extend(await store.list_meetings(user, status=['active'], platform=plat, limit=20, slim=True))
             # list_meetings also returns shared rooms; only the owner's bots on voice-capable platforms may report private runtime status.
-            rows = [r for r in rows if str(r.get('user_id')) == str(user) and r.get('status') == 'active' and r.get('platform') in (None, 'google_meet', 'teams')][:20]
+            seen_ids = set()
+            filtered = []
+            for r in rows:
+                rid = r.get('id')
+                if rid in seen_ids:
+                    continue
+                if str(r.get('user_id')) == str(user) and r.get('status') == 'active' and r.get('platform') in ('google_meet', 'teams'):
+                    seen_ids.add(rid)
+                    filtered.append(r)
+            rows = filtered[:20]
             raw = await redis.mget([f'meeting:voice:{r["id"]}:state' for r in rows]) if rows else []
             for row, value in zip(rows, raw):
                 sessions = await repo.list_sessions(meeting_id=row['id'])

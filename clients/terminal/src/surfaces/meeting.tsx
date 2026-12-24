@@ -1310,7 +1310,7 @@ function MeetingTab({ id, params }: TabProps) {
                       ? meetingTab(next)
                       : {
                           id: `meeting:${newId}`,
-                          title: stripPlatformTitlePrefix(m.title_custom ?? (m.native_id ?? m.title)),
+                          title: m.title_custom ?? stripPlatformTitlePrefix(m.native_id ?? m.title),
                           kind: "meeting",
                           params: { meetingId: newId },
                         },

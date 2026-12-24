@@ -140,21 +140,43 @@ def test_docker_cleanup_exited_enforces_state_network_compose_and_nonforce_delet
     calls: list[tuple[str, str]] = []
     inspect_bodies: dict[str, dict] = {
         "tina-mtg-10": {
+            "Id": "cid-mtg-10",
             "HostConfig": {"NetworkMode": "tina-v012_tina"},
             "Config": {"Labels": {"runtime.managed": "true", "runtime.workload_id": "mtg-10"}},
             "State": {"Running": False, "Status": "exited", "ExitCode": 0},
         },
-        "tina-mtg-live": {
+        "tina-mtg-created": {
+            "Id": "cid-mtg-created",
             "HostConfig": {"NetworkMode": "tina-v012_tina"},
-            "Config": {"Labels": {"runtime.managed": "true"}},
+            "Config": {"Labels": {"runtime.managed": "true", "runtime.workload_id": "mtg-created"}},
+            "State": {"Running": False, "Status": "created", "ExitCode": 0},
+        },
+        "tina-mtg-unlabeled": {
+            "Id": "cid-mtg-unlabeled",
+            "HostConfig": {"NetworkMode": "tina-v012_tina"},
+            "Config": {"Labels": {}},
+            "State": {"Running": False, "Status": "exited", "ExitCode": 0},
+        },
+        "tina-mtg-wrong-id": {
+            "Id": "cid-mtg-wrong-id",
+            "HostConfig": {"NetworkMode": "tina-v012_tina"},
+            "Config": {"Labels": {"runtime.managed": "true", "runtime.workload_id": "other-bot"}},
+            "State": {"Running": False, "Status": "exited", "ExitCode": 0},
+        },
+        "tina-mtg-live": {
+            "Id": "cid-mtg-live",
+            "HostConfig": {"NetworkMode": "tina-v012_tina"},
+            "Config": {"Labels": {"runtime.managed": "true", "runtime.workload_id": "mtg-live"}},
             "State": {"Running": True, "Status": "running"},
         },
         "tina-v012-storage-init-1": {
+            "Id": "cid-storage-init",
             "HostConfig": {"NetworkMode": "tina-v012_tina"},
             "Config": {"Labels": {"com.docker.compose.project": "tina-v012"}},
             "State": {"Running": False, "Status": "exited", "ExitCode": 0},
         },
         "fisco-postgres-1": {
+            "Id": "cid-fisco",
             "HostConfig": {"NetworkMode": "fisco_default"},
             "Config": {"Labels": {}},
             "State": {"Running": False, "Status": "exited", "ExitCode": 0},
@@ -174,13 +196,82 @@ def test_docker_cleanup_exited_enforces_state_network_compose_and_nonforce_delet
 
     monkeypatch.setattr(be, "_req", fake_req)
 
-    # Safe exited TINA bot container -> deleted cleanly WITHOUT ?force=true and WITHOUT volume removal.
+    # Safe exited TINA bot container -> deleted cleanly by immutable ID WITHOUT ?force=true.
     assert be.cleanup_exited(WorkloadHandle(id="mtg-10", impl="tina-mtg-10")) is True
-    assert ("DELETE", "/containers/tina-mtg-10") in calls
+    assert ("DELETE", "/containers/cid-mtg-10") in calls
 
-    # Running bot, Compose init container, and foreign-network container -> NEVER deleted.
+    # Created, unlabeled, wrong-workload-id, running, Compose init, and foreign-network -> NEVER deleted.
+    assert be.cleanup_exited(WorkloadHandle(id="mtg-created", impl="tina-mtg-created")) is False
+    assert be.cleanup_exited(WorkloadHandle(id="mtg-unlabeled", impl="tina-mtg-unlabeled")) is False
+    assert be.cleanup_exited(WorkloadHandle(id="mtg-wrong-id", impl="tina-mtg-wrong-id")) is False
     assert be.cleanup_exited(WorkloadHandle(id="mtg-live", impl="tina-mtg-live")) is False
     assert be.cleanup_exited(WorkloadHandle(id="storage-init", impl="tina-v012-storage-init-1")) is False
     assert be.cleanup_exited(WorkloadHandle(id="fisco", impl="fisco-postgres-1")) is False
     deletes = [p for m, p in calls if m == "DELETE"]
-    assert deletes == ["/containers/tina-mtg-10"]
+    assert deletes == ["/containers/cid-mtg-10"]
+
+
+def test_reclaim_stopped_skips_backends_without_cleanup_exited():
+    class _NoSafeCleanupBackend:
+        name = "ecs"
+        cleaned = False
+
+        def start(self, workload_id: str, runnable, env, resources=None) -> WorkloadHandle:
+            return WorkloadHandle(id=workload_id, impl=workload_id)
+
+        def exit_code(self, h: WorkloadHandle) -> Optional[int]:
+            return 0
+
+        def terminate(self, h: WorkloadHandle) -> None:
+            pass
+
+        def kill(self, h: WorkloadHandle) -> None:
+            pass
+
+        def cleanup(self, h: WorkloadHandle) -> None:
+            self.cleaned = True
+
+    clock = FakeClock(start=1000.0)
+    be = _NoSafeCleanupBackend()
+    rt = _rt(clock, be)  # type: ignore[arg-type]
+    rt.create(WorkloadSpec(workloadId="ecs-task-1", profile="meeting-bot", env={}))
+    assert rt.get("ecs-task-1").state is RuntimeState.stopped
+    assert rt.reclaim_stopped("ecs-task-1") is False
+    assert be.cleaned is False
+    assert rt.get("ecs-task-1").state is RuntimeState.stopped
+
+
+def test_sweep_stopped_continues_past_failing_workload():
+    class _FlakyRuntime:
+        def __init__(self, inner):
+            self._inner = inner
+
+        @property
+        def store(self):
+            return self._inner.store
+
+        def get(self, wid: str):
+            return self._inner.get(wid)
+
+        def reclaim_stopped(self, wid: str):
+            if wid == "poison":
+                raise RuntimeError("socket timeout")
+            return self._inner.reclaim_stopped(wid)
+
+    clock = FakeClock(start=1000.0)
+    rt = _rt(clock, _FakeExitedBackend())
+    rt.create(WorkloadSpec(workloadId="poison", profile="meeting-bot", env={}))
+    rt.create(WorkloadSpec(workloadId="good", profile="meeting-bot", env={}))
+    rt.stop("poison")
+    rt.stop("good")
+    enf = Enforcer(_FlakyRuntime(rt), clock=clock, stopped_ttl_sec=60.0)
+    assert enf.sweep_stopped() == []
+    clock.advance(61.0)
+    assert enf.sweep_stopped() == ["good"]
+
+
+def test_optional_ttl_sec_rejects_non_finite_values(monkeypatch):
+    from runtime_kernel.__main__ import _optional_ttl_sec
+    for bad in ("nan", "inf", "-inf"):
+        monkeypatch.setenv("TINA_TEST_TTL", bad)
+        assert _optional_ttl_sec("TINA_TEST_TTL", 600.0) == 600.0

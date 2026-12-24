@@ -232,6 +232,13 @@ const fire = (samples: Float32Array) => {
         && Math.abs(events[2].tsMs! - (fakeNow - 128)) <= 2
         && events[2].startSample! > 4096);
 
+    // 4. Backward wall-clock jump (driftMs < -250) never rewinds tsMs behind the prior frame.
+    const prevTsMs = events[2].tsMs!;
+    fakeNow -= 2000;
+    fire(new Float32Array(2048).fill(0.1));
+    check('backward wall-clock step keeps tsMs monotonic',
+      events.length === 4 && events[3].tsMs! >= prevTsMs + 128);
+
     cap.stop();
   } finally {
     Date.now = origDateNow;

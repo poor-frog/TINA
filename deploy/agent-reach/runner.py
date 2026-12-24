@@ -304,6 +304,11 @@ class _HtmlTextExtractor(HTMLParser):
         self._title_parts: list[str] = []
         self._parts: list[str] = []
 
+    def set_cdata_mode(self, elem: str, *args, **kwargs) -> None:
+        if self._in_title:
+            return
+        super().set_cdata_mode(elem, *args, **kwargs)
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         del attrs
         t = tag.lower()
@@ -313,11 +318,13 @@ class _HtmlTextExtractor(HTMLParser):
         if t == 'title' and self._skip_depth == 0 and not self._title_done:
             self._in_title = True
             return
+        if self._in_title:
+            return
         if t in self._SKIP_TAGS:
             if t not in _HTML_VOID_TAGS:
                 self._skip_depth += 1
             return
-        if self._skip_depth > 0 or self._in_title:
+        if self._skip_depth > 0:
             return
         if t in self._HEADING_PREFIX:
             self._parts.append(self._HEADING_PREFIX[t])

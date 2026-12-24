@@ -108,7 +108,7 @@ export function useWebIdentity(): WebIdentityState {
     user,
     isAdmin,
     workspacePilot: workspacePilotMode() ? workspacePilot : true,
-    canOpenTerminal: devFlag,
+    canOpenTerminal: isAdmin && devFlag,
     hideModelSettings: hideModels,
     extensionStoreUrl,
     signOut,

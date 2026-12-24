@@ -16,6 +16,24 @@ describe("resolveUserAvatarImage", () => {
     expect(resolveUserAvatarImage("T. V. Nam", user)).toBe(user.image);
     expect(resolveUserAvatarImage("v nam (Guest)", user)).toBe(user.image);
     expect(resolveUserAvatarImage("v nam (Bạn)", user)).toBe(user.image);
+    expect(resolveUserAvatarImage("v nam (Ba\u0323n)", user)).toBe(user.image);
+    expect(resolveUserAvatarImage("v nam (Kha\u0301ch)", user)).toBe(user.image);
+  });
+
+  it("blocks unverified spoofing, reverse-direction leaks, digits, and catastrophic backtracking", () => {
+    expect(resolveUserAvatarImage("v nam (External) (Unverified)", user)).toBeNull();
+    expect(resolveUserAvatarImage("Nam Thái Việt (Unverified)", user)).toBeNull();
+    expect(resolveUserAvatarImage("Văn Nam", { name: "v nam", image: user.image })).toBeNull();
+    expect(resolveUserAvatarImage("Nam 2", { name: "Nam 2026", image: user.image })).toBeNull();
+
+    const repeatedUser = {
+      name: "x aa ab ac ad ae af ag ah ai aj ak ba",
+      image: user.image,
+    };
+    const repeatedPerson = "x " + "a ".repeat(12).trim();
+    const started = performance.now();
+    expect(resolveUserAvatarImage(repeatedPerson, repeatedUser)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(50);
   });
 
   it("does not leak the user's avatar onto other participants or ambiguous initials", () => {

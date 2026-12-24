@@ -312,6 +312,7 @@ export function LucianCaptureModal({
       const finishCapture = () => {
         if (unmountedRef.current) return;
         setBusy(false);
+        setArrivedPlatform(null);
         emitWebToast("TINA bot is joining the meeting");
         onCaptured(targetId);
       };

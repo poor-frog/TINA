@@ -461,13 +461,20 @@ class DockerBackend:
         if not _in_stack_network(_stack_network(), body):
             return False
         labels = (body.get("Config") or {}).get("Labels") or {}
-        if _COMPOSE_LABEL in labels:
+        if (
+            _COMPOSE_LABEL in labels
+            or labels.get(MANAGED_LABEL) != "true"
+            or labels.get(WORKLOAD_ID_LABEL) != h.id
+        ):
             return False
         state = body.get("State") or {}
-        if state.get("Running") or state.get("Status") not in ("exited", "dead", "created"):
+        if state.get("Running") or state.get("Status") not in ("exited", "dead"):
             return False
-        # Non-force, no volume removal: Docker refuses (409) if the container restarted in-between.
-        r = self._req("DELETE", f"/containers/{name}")
+        cid = body.get("Id")
+        if not isinstance(cid, str) or not cid:
+            return False
+        # Non-force delete by immutable container ID: refuses (409) if restarted and never hits a respawned name.
+        r = self._req("DELETE", f"/containers/{cid}")
         if r.status_code in (204, 404):
             return True
         logger.warning(

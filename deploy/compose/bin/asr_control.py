@@ -28,7 +28,13 @@ def _host_url(raw):
     url = (raw or "").strip().rstrip("/")
     if not url:
         return ""
-    return url.replace("://host.docker.internal", "://127.0.0.1")
+    parts = urlsplit(url)
+    if parts.hostname != "host.docker.internal":
+        return url
+    host = "127.0.0.1"
+    port = f":{parts.port}" if parts.port is not None else ""
+    netloc = f"{host}{port}"
+    return parts._replace(netloc=netloc).geturl()
 
 
 def request_json(url, headers=None, payload=None, method=None, timeout=8):
@@ -67,6 +73,22 @@ class Workers:
         service = self._service_name(backend)
         return bool(service and service in self.selected.services)
 
+    def _remote_settings(self):
+        admin_url = self.selected.endpoint("admin-api", 8001)
+        secret = self.identity_env.get("INTERNAL_API_SECRET", "")
+        if not admin_url or not secret:
+            return {}
+        try:
+            body = request_json(
+                admin_url + "/internal/settings/transcription",
+                {"X-Internal-Secret": secret},
+                timeout=3,
+            )
+        except ControlError:
+            return {}
+        value = body.get("value") if isinstance(body, dict) else None
+        return value if isinstance(value, dict) else {}
+
     def endpoint(self, backend):
         if backend == "viegem" and self.selected.viegem_device == "mps":
             host, _ = self.selected.native_viegem_access()
@@ -76,10 +98,11 @@ class Workers:
         service = self._service_name(backend)
         if service and service in self.selected.services:
             return self.selected.endpoint(service, 8000)
-        if backend == "nvidia":
-            return _host_url(self.identity_env.get("TINA_NVIDIA_URL", ""))
-        if backend == "apple":
-            return _host_url(self.identity_env.get("TINA_APPLE_URL", ""))
+        if backend in ("nvidia", "apple"):
+            env_url = self.identity_env.get(f"TINA_{backend.upper()}_URL", "")
+            if env_url:
+                return _host_url(env_url)
+            return _host_url(self._remote_settings().get(f"{backend}_url", ""))
         return self.selected.endpoint(backend, 8000)
 
     def _owns_loopback_viegem(self):
@@ -97,9 +120,11 @@ class Workers:
 
     def credential(self, backend="viegem"):
         if backend == "nvidia":
-            return self.identity_env.get("TINA_NVIDIA_TOKEN") or self.identity_env.get("TINA_VIEGEM_TOKEN", "")
+            if self._has_local_service("nvidia"):
+                return self.identity_env.get("TINA_NVIDIA_TOKEN") or self.identity_env.get("TINA_VIEGEM_TOKEN", "")
+            return self.identity_env.get("TINA_NVIDIA_TOKEN") or str(self._remote_settings().get("nvidia_token") or "")
         if backend == "apple":
-            return self.identity_env.get("TINA_APPLE_TOKEN", "")
+            return self.identity_env.get("TINA_APPLE_TOKEN") or str(self._remote_settings().get("apple_token") or "")
         return self.identity_env.get("TINA_VIEGEM_TOKEN", "")
 
     def _default_device(self, backend):
@@ -119,33 +144,45 @@ class Workers:
             url = self.endpoint(backend)
         if not url:
             return {"running": False, "ready": False, "device": self._default_device(backend)}
+        unexpected_worker = False
         try:
             info = request_json(url + "/status", timeout=1)
             model = info.get("model") if isinstance(info, dict) else None
             if isinstance(model, dict) and model.get("asr_model"):
                 if (local or native_mps) and model["asr_model"] != MODEL:
-                    raise ControlError(503, "Unexpected worker on ASR port")
-                recent = info.get("recent") or []
-                completed = max((row["at_ms"] + (row.get("total_ms") or 0) for row in recent), default=0)
-                return {
-                    "running": True,
-                    "ready": not info.get("draining", False),
-                    "device": model.get("device") or self._default_device(backend),
-                    "draining": info.get("draining", False),
-                    "idle_seconds": max(0, time.time() - completed / 1000),
-                }
+                    unexpected_worker = True
+                else:
+                    recent = info.get("recent") if isinstance(info.get("recent"), list) else []
+                    completed = max(
+                        (
+                            row["at_ms"] + (row.get("total_ms") if isinstance(row.get("total_ms"), (int, float)) else 0)
+                            for row in recent
+                            if isinstance(row, dict) and isinstance(row.get("at_ms"), (int, float))
+                        ),
+                        default=0,
+                    )
+                    return {
+                        "running": True,
+                        "ready": not bool(info.get("draining", False)),
+                        "device": model.get("device") or self._default_device(backend),
+                        "draining": bool(info.get("draining", False)),
+                        "idle_seconds": max(0, time.time() - completed / 1000),
+                    }
         except ControlError:
             pass
+        if unexpected_worker:
+            raise ControlError(503, "Unexpected worker on ASR port")
         if not (local or native_mps) and backend in ("nvidia", "apple"):
             try:
-                request_json(url + "/health", timeout=1)
-                return {
-                    "running": True,
-                    "ready": True,
-                    "device": self._default_device(backend),
-                    "draining": False,
-                    "idle_seconds": 0,
-                }
+                health = request_json(url + "/health", timeout=1)
+                if isinstance(health, dict) and health.get("status") == "ok":
+                    return {
+                        "running": True,
+                        "ready": True,
+                        "device": self._default_device(backend),
+                        "draining": False,
+                        "idle_seconds": 0,
+                    }
             except ControlError:
                 pass
         return {"running": False, "ready": False, "device": self._default_device(backend)}
@@ -174,7 +211,13 @@ class Workers:
                 service = self._service_name(backend)
                 self.owned_container(backend)
                 self.selected.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", service, capture=True)
-        deadline = time.monotonic() + (90 if (local or native_mps) else 15)
+        deadline = time.monotonic() + (125 if (local or native_mps) else 15)
+        no_redirect = type(
+            "_NoRedirect",
+            (urllib.request.HTTPRedirectHandler,),
+            {"redirect_request": lambda self, req, fp, code, msg, headers, newurl: None},
+        )
+        opener = urllib.request.build_opener(no_redirect())
         while time.monotonic() < deadline:
             if self.status(backend)["running"]:
                 if local or native_mps:
@@ -186,11 +229,15 @@ class Workers:
                 req = urllib.request.Request(self.endpoint(backend) + "/v1/audio/transcriptions", data=body,
                     headers={"Content-Type": kind, "Authorization": "Bearer " + self.credential(backend)})
                 try:
-                    with urllib.request.urlopen(req, timeout=20) as response:
-                        if response.status == 200 and isinstance(json.load(response).get("text"), str):
+                    with opener.open(req, timeout=20) as response:
+                        reply = json.load(response)
+                        if response.status == 200 and isinstance(reply, dict) and isinstance(reply.get("text"), str):
                             return
+                except urllib.error.HTTPError as err:
+                    if err.code in (301, 302, 303, 307, 308, 401, 403):
+                        raise ControlError(503, "ASR audio probe failed; your previous selection was preserved") from None
                 except (OSError, ValueError):
-                    raise ControlError(503, "ASR audio probe failed; your previous selection was preserved") from None
+                    pass
             time.sleep(1)
         raise ControlError(503, "ASR did not become ready; your previous selection was preserved")
 

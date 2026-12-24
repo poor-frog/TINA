@@ -45,6 +45,10 @@ describe("meetingCarryover — series matching and carry-over extraction", () =>
     expect(normalizeSeriesTitle("Untitled meeting")).toBe("");
     expect(normalizeSeriesTitle("1-on-1")).toBe("");
     expect(normalizeSeriesTitle("Google Meet · abc-defg-hij")).toBe("");
+    expect(normalizeSeriesTitle("Teams · 19:meeting_abc123@thread.v2")).toBe("");
+    expect(normalizeSeriesTitle("Microsoft Teams · 9340446274818")).toBe("");
+    expect(normalizeSeriesTitle("Teams: Onboarding")).toBe("teams onboarding");
+    expect(normalizeSeriesTitle("Teams - Planning")).toBe("teams planning");
   });
 
   it("ignores future scheduled/idle/failed occurrences on recurring calendar links so past completed carry-over survives", () => {

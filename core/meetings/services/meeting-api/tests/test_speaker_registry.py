@@ -158,3 +158,23 @@ def test_teams_csrc_identity_unifies_turns_accepts_late_repaint_and_preserves_ma
     observe(data, teams_meeting, legacy)
     assert legacy[0]["speaker"] == "Unknown speaker"
     assert legacy[0]["speaker_status"] == "unknown"
+
+
+def test_teams_csrc_ignores_unknown_speaker_and_unordered_reads_without_source():
+    teams_meeting = {"id": 100, "platform": "teams", "native_meeting_id": "9340446274819"}
+    data = {}
+    initial = [{"segment_id": "csrc-301:1:1000", "speaker_key": "csrc:301", "session_uid": "sess-1",
+                "speaker": "v nam", "source": "merged", "text": "hi", "start": 1, "end": 2}]
+    assert observe(data, teams_meeting, initial)
+    rev_before = view(data, 100)["speakers"][0]["revision"]
+
+    # DB rows without source/raw_speaker carrying "Unknown speaker" or another label never flip observed entry.
+    db_rows = [
+        {"segment_id": "csrc-301:2:3000", "session_uid": "sess-1", "speaker": "Unknown speaker"},
+        {"segment_id": "csrc-301:3:5000", "session_uid": "sess-1", "speaker": "Việt Nam (Guest)"},
+    ]
+    observe(data, teams_meeting, db_rows)
+    speaker = view(data, 100)["speakers"][0]
+    assert speaker["name"] == "v nam"
+    assert speaker["status"] == "observed"
+    assert speaker["revision"] == rev_before

@@ -453,5 +453,77 @@ await contestedPipeline.dispose();
     streamClosed.includes('csrc-801:1'), JSON.stringify(streamClosed));
 }
 
+// ── Cancelled forced endpoint clears final: true and keeps submit-time speechStartMs / audioEndMs ──
+{
+  let cNow = 50_000;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  let callCount = 0;
+  const hyps: Array<{ startMs: number; endMs: number; speechStartMs?: number; final: boolean; text: string }> = [];
+  const cancelPipeline = new TeamsCsrcGmeetPipeline({
+    lookbackMs: 0,
+    flickerHoldMs: 0,
+    onsetGapMs: 1000,
+    buffer: { scheduleSubmissions: false, now: () => cNow, silenceRmsThreshold: 0 },
+    onSegment: () => {},
+    onHypothesis: (h) => hyps.push({
+      startMs: h.startMs,
+      endMs: h.endMs,
+      speechStartMs: h.speechStartMs,
+      final: h.final,
+      text: h.text,
+    }),
+    transcribe: async () => {
+      callCount++;
+      if (callCount === 1) await pending;
+      return { text: 'TINA ơi chờ chút', language: 'vi', duration: 2, segments: [{ text: 'TINA ơi chờ chút', start: 0, end: 2 } as any] };
+    },
+  });
+  cancelPipeline.recordTransportEvent({ csrc: 901, active: true, tMs: 50_000 });
+  for (let i = 0; i < 4; i++) {
+    cNow = 50_000 + i * 500;
+    cancelPipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), cNow);
+  }
+  cancelPipeline.requestEndpoint(0, 51_500);
+  // Cancel endpoint and start a new turn while the forced submission is still in flight.
+  cancelPipeline.requestEndpoint(0, null);
+  cNow = 55_000;
+  cancelPipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), cNow);
+  release();
+  await cancelPipeline.dispose();
+  const cancelledHyp = hyps.find((h) => h.startMs === 50_000);
+  check('cancelling a forced endpoint clears final: true and preserves submit-time speechStartMs and audioEndMs',
+    cancelledHyp !== undefined
+      && cancelledHyp.final === false
+      && cancelledHyp.endMs === 52_000
+      && cancelledHyp.speechStartMs === 50_000,
+    JSON.stringify(hyps));
+}
+
+// ── Overlap requestEndpoint does not pick an arbitrary CSRC; silent-tail clears endpoints ──
+{
+  let oNow = 60_000;
+  const oHyps: Array<{ participant?: string; final: boolean }> = [];
+  const overlapPipeline = new TeamsCsrcGmeetPipeline({
+    lookbackMs: 0,
+    flickerHoldMs: 0,
+    buffer: { scheduleSubmissions: false, now: () => oNow, silenceRmsThreshold: 0.05 },
+    onSegment: () => {},
+    onHypothesis: (h) => oHyps.push({ participant: h.participant, final: h.final }),
+    transcribe: async () => ({ text: 'hello', language: 'en', duration: 1, segments: [{ text: 'hello', start: 0, end: 1 } as any] }),
+  });
+  overlapPipeline.recordTransportEvent({ csrc: 101, active: true, tMs: 60_000 });
+  overlapPipeline.recordTransportEvent({ csrc: 102, active: true, tMs: 60_000 });
+  for (let i = 0; i < 4; i++) {
+    oNow = 60_000 + i * 500;
+    overlapPipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), oNow);
+  }
+  overlapPipeline.requestEndpoint(0, 61_500);
+  await new Promise((r) => setTimeout(r, 10));
+  check('requestEndpoint does not force an arbitrary CSRC during 2-speaker overlap',
+    oHyps.length === 0, JSON.stringify(oHyps));
+  await overlapPipeline.dispose();
+}
+
 if (failed > 0) process.exit(1);
 console.log('\n✅ Teams CSRC lanes drive the shared GMeet window without Pyannote.');

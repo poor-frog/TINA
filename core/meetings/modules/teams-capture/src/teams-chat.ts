@@ -35,7 +35,6 @@ const CONTAINER_SELECTORS = [
   '[data-tid="chat-pane-list"]',
   '[data-tid="message-pane-list-runway"]',
   '[data-tid="chatPaneMessageList"]',
-  '[role="log"]',
   '[aria-label*="Chat messages"]',
   '[class*="chat-pane-list"]',
   '[class*="messageList"]',

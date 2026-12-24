@@ -510,6 +510,8 @@ export async function enableTeamsLiveCaptions(page: Page, log: (m: string) => vo
           if (!el.offsetParent) continue;
           const tid = (el.getAttribute?.('data-tid') || '').toLowerCase();
           const text = (el.textContent || '').toLowerCase();
+          if (el.getAttribute?.('aria-checked') === 'true') continue;
+          if (/(turn off|hide|tắt|ẩn|settings|cài đặt)/.test(text)) continue;
           if (
             tid === 'closed-captions-button'
             || tid.includes('closed-caption')
@@ -960,16 +962,15 @@ export async function startCaptureBridge(
     // an unbound track (name not yet resolved) arrives with no name → the per-channel lane opens the
     // turn UNKNOWN and upgrades it the moment the resolver binds (gmeet-pipeline onset-adopt); the
     // named path is __tinaNamedAudioData.
+    const activeParticipant = inv.platform === 'teams' ? pipeline.activeParticipant?.() : undefined;
     const deliver=(audio:Float32Array)=>{
       if (useMix) pipeline.feedMixedAudio(audio, ts);
       else pipeline.feedAudio(speakerIndex,undefined,audio,ts,undefined,startSample);
       if (inv.platform === 'google_meet' || inv.platform === 'teams') {
-        const activeParticipant = inv.platform === 'teams' ? pipeline.activeParticipant?.() : undefined;
         try { voiceAudio?.(speakerIndex, audio, ts, activeParticipant, startSample); } catch { /* voice cannot interrupt transcript */ }
       }
     };
     if((inv.platform==='google_meet'||inv.platform==='teams')&&filterAudio) {
-      const activeParticipant = inv.platform === 'teams' ? pipeline.activeParticipant?.() : undefined;
       filterAudio({channel:speakerIndex,pcm,stamp:ts,participant:activeParticipant,startSample},deliver);
     }
     else deliver(pcm);
@@ -1515,6 +1516,10 @@ export async function startCaptureBridge(
             }
             if (pruned > 0) {
               w.__tinaMixStreamRefs = (w.__tinaMixStreamRefs || []).filter((s: any) => s && keepIds.has(s.id));
+              // Reset silence-detection metering so prior fallback-all audio cannot mask a dead mainAudio stream.
+              w.__tinaMixCaptureStartedMs = Date.now();
+              w.__tinaMixEnergeticMs = 0;
+              w.__tinaMixFrames = 0;
               w.logBot?.('[mixed] promoted to mainAudio stream — disconnected ' + pruned + ' redundant stream(s)');
               reportTopology();
             }
@@ -1554,6 +1559,7 @@ export async function startCaptureBridge(
             {
               replay: false,
               includeSilence: isTeams,
+              bufferSize: captureBufferSize,
               ...(createMixedWorkletNode ? { createCaptureNode: createMixedWorkletNode } : {}),
               log: (m: string) => w.logBot?.('[mixed] ' + m),
             },

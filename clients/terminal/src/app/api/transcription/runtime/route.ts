@@ -73,13 +73,23 @@ async function proxy(req: NextRequest, write: boolean) {
         cache: "no-store",
         redirect: "error",
         headers: controlHeaders,
-        signal: AbortSignal.timeout(write ? 120000 : 10000),
+        signal: AbortSignal.timeout(write ? 150000 : 10000),
       });
     let response: Response;
     try {
       response = await send();
     } catch (firstErr) {
       if (write) throw firstErr;
+      const e = firstErr as Error & { cause?: { code?: string } };
+      const code = e?.cause?.code;
+      const isTimeoutOrAbort = e?.name === "TimeoutError" || e?.name === "AbortError";
+      const isPermanent = code === "ENOTFOUND" || code === "ERR_INVALID_URL" || code === "ECONNREFUSED";
+      const isTransientSocket =
+        code === "ECONNRESET" ||
+        code === "UND_ERR_SOCKET" ||
+        code === "EPIPE" ||
+        (e?.name === "TypeError" && !code);
+      if (isTimeoutOrAbort || isPermanent || !isTransientSocket) throw firstErr;
       await new Promise((resolve) => setTimeout(resolve, 150));
       response = await send();
     }

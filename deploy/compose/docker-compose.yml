@@ -718,6 +718,9 @@ services:
       - "127.0.0.1:${VIEGEM_CUDA_HOST_PORT:-18006}:8000"
     volumes:
       - ../transcription/models/viegem-fsmn:/app/models/viegem-fsmn:ro
+    depends_on:
+      viegem-models:
+        condition: service_completed_successfully
     deploy:
       resources:
         reservations:

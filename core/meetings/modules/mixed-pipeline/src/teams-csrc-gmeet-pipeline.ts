@@ -194,6 +194,7 @@ export class TeamsCsrcGmeetPipeline {
   private readonly promotedDraftIds = new Set<string>();
   private readonly sourceLastAudioMs = new Map<string, number>();
   private readonly endpoints = new Map<string, number>();
+  private readonly inFlightSources = new Set<string>();
   private readonly lastHypotheses = new Map<string, TeamsVoiceHypothesis>();
   /** Latest public row by stable id, retained only so a late proven name can repaint it. */
   private readonly published = new Map<string, TeamsCsrcTranscriptSegment>();
@@ -259,13 +260,13 @@ export class TeamsCsrcGmeetPipeline {
       const audioStartMs = this.manager.getBufferStartMs(sourceKey);
       const finalSubmission = this.manager.isFinalSubmission(sourceKey);
       const submittedEndMs = this.manager.getSubmittedAudioEndMs(sourceKey, audio.length);
-      const sourceEndAtSubmitMs = this.sourceLastAudioMs.get(sourceKey);
       const windowDurationMs = audio.length / sampleRate * 1000;
       const audioEndMs = Math.max(
         audioStartMs + 1,
         submittedEndMs ?? (audioStartMs + windowDurationMs),
-        sourceEndAtSubmitMs ?? 0,
       );
+      const submitCsrc = this.sourceToCsrc.get(sourceKey);
+      const speechStartMs = submitCsrc !== undefined ? this.tracks.get(submitCsrc)?.onsetMs : undefined;
       const asrStartedAtMs = Date.now();
       const emitAsrDiag = (event: TeamsAsrDiagnostic): void => {
         try { this.options.onAsrDiagnostic?.(event); } catch { /* observer cannot interrupt transcript */ }
@@ -273,11 +274,11 @@ export class TeamsCsrcGmeetPipeline {
       const emitHypothesis = (value: TeamsVoiceHypothesis): void => {
         try { this.options.onHypothesis?.(value); } catch { /* voice observer cannot interrupt transcript */ }
       };
+      this.inFlightSources.add(sourceKey);
       const job = (async () => {
         try {
           const csrc = this.sourceToCsrc.get(sourceKey);
           if (csrc === undefined) throw new Error(`unknown CSRC source ${sourceKey}`);
-          const speechStartMs = this.tracks.get(csrc)?.onsetMs;
           const captureAgeMs = Math.max(0, asrStartedAtMs - audioEndMs);
           emitAsrDiag({
             channel: 0,
@@ -326,7 +327,7 @@ export class TeamsCsrcGmeetPipeline {
               startMs: audioStartMs,
               endMs: audioEndMs,
               text,
-              final: finalSubmission || trigger === 'forced' || bufferTrigger === 'manual' || coversEndpoint,
+              final: finalSubmission || bufferTrigger === 'manual' || coversEndpoint,
               segments: segments?.length ? segments : undefined,
               asrStartedAtMs,
               asrCompletedAtMs,
@@ -374,7 +375,10 @@ export class TeamsCsrcGmeetPipeline {
         }
       })();
       this.inflight.add(job);
-      void job.finally(() => this.inflight.delete(job));
+      void job.finally(() => {
+        this.inFlightSources.delete(sourceKey);
+        this.inflight.delete(job);
+      });
     };
 
     this.manager.onSegmentConfirmed = (sourceKey, _name, text, startMs, endMs, managerSegmentId, language) => {
@@ -483,23 +487,28 @@ export class TeamsCsrcGmeetPipeline {
     let best: TrackState | undefined =
       soleTrack && Math.abs(endMs - soleTrack.lastAudioMs) <= 2500 ? soleTrack : undefined;
     if (!best) {
-      for (const state of this.tracks.values()) {
-        if (Math.abs(endMs - state.lastAudioMs) <= 2500 && (!best || state.lastAudioMs > best.lastAudioMs)) {
-          best = state;
-        }
-      }
+      if (soleCsrc !== undefined) return;
+      const candidates = [...this.tracks.values()].filter((state) => Math.abs(endMs - state.lastAudioMs) <= 2500);
+      if (candidates.length !== 1) return;
+      best = candidates[0];
     }
-    if (!best) return;
-    const last = this.lastHypotheses.get(best.key);
+    const targetKey = best.key;
+    const last = this.lastHypotheses.get(targetKey);
     if (last && last.startMs <= endMs && last.endMs >= endMs - 2) {
-      this.endpoints.delete(best.key);
+      this.endpoints.delete(targetKey);
       if (last.text) {
         try { this.options.onHypothesis?.({ ...last, final: true }); } catch { /* voice observer cannot interrupt transcript */ }
       }
       return;
     }
-    this.endpoints.set(best.key, endMs);
-    void this.manager.requestTranscription(best.key, true).catch((err) => this.options.onError?.(err));
+    this.endpoints.set(targetKey, endMs);
+    void this.manager.requestTranscription(targetKey, true)
+      .then((requested) => {
+        if (!requested && !this.inFlightSources.has(targetKey) && this.endpoints.get(targetKey) === endMs) {
+          this.endpoints.delete(targetKey);
+        }
+      })
+      .catch((err) => this.options.onError?.(err));
   }
 
   activeCsrcs(): number[] {

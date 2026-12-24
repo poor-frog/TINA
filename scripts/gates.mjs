@@ -495,7 +495,7 @@ function gateLicenses() {
   const exJson = existsSync(exFile) ? JSON.parse(readFileSync(exFile, "utf8")) : {};
   const exceptions = exJson.categoryB || [];
   const verifiedCatA = exJson.verifiedCatA || [];
-  const excepted = (name) => exceptions.some((e) => name === e.package || name.startsWith(e.package));
+  const excepted = (name) => exceptions.some((e) => name === e.package || name.startsWith(e.package + "-"));
   const isVerifiedCatA = (pkg) => verifiedCatA.some((e) => {
     if (pkg.name !== e.package) return false;
     if (!e.version) return true;

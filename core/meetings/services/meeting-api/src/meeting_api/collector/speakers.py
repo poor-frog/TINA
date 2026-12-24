@@ -100,7 +100,7 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
         speaker_id = registry["segments"].get(sid) or registry["bindings"].get(binding) or (registry["bindings"].get(participant_key) if participant_key else None)
         speaker_id = speaker_id or str(uuid5(NAMESPACE_URL, f'tina:meeting:{meeting["id"]}:{participant_key or binding}'))
         raw_name = normalize(str(segment.get("raw_speaker", segment.get("speaker")) or ""))[:120]
-        candidate = raw_name if raw_name and not re.fullmatch(r"(?i)(speaker(?: [a-z0-9]+)?|unknown|ch-\d+)", raw_name) else None
+        candidate = raw_name if raw_name and not re.fullmatch(r"(?i)(speaker(?: [a-z0-9]+)?|unknown(?: speaker)?|ch-\d+)", raw_name) else None
         entry = registry["speakers"].get(speaker_id)
         if entry is None:
             entry = {"speaker_id": speaker_id, "candidate_name": candidate, "participant_id": participant if trusted_meet else None, "manual": False, "history": []}
@@ -113,7 +113,14 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
             _record(entry, name=candidate, status="observed" if candidate else "unknown", source="meet_dom")
             _event(data, meeting, entry)
             changed = True
-        elif trusted_teams and not entry["manual"] and candidate is not None and (entry.get("name") != candidate or entry.get("candidate_name") != candidate or entry.get("status") != "observed") and len(entry["history"]) < 100:
+        elif (
+            trusted_teams
+            and not entry["manual"]
+            and candidate is not None
+            and (segment.get("source") == "merged" or entry.get("status") != "observed")
+            and (entry.get("name") != candidate or entry.get("candidate_name") != candidate or entry.get("status") != "observed")
+            and len(entry["history"]) < 100
+        ):
             entry.update(candidate_name=candidate)
             _record(entry, name=candidate, status="observed", source="teams_csrc")
             _event(data, meeting, entry)

@@ -81,3 +81,12 @@ it("sends Connection: close and retries idempotent GET once on transient socket 
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ backend: "nvidia", enabled: true, revision: 1, user_id: "7" });
 });
+
+it("does not retry GET when the control plane times out", async () => {
+  const timeoutErr = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+  const fetch = vi.fn().mockRejectedValueOnce(timeoutErr);
+  vi.stubGlobal("fetch", fetch);
+  const res = await GET(new NextRequest("http://terminal.test/api/transcription/runtime"));
+  expect(res.status).toBe(503);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});

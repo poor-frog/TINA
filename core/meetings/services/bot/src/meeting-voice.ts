@@ -360,7 +360,7 @@ export class MeetingVoice {
     private asrReady: () => Promise<boolean> = async () => true,
     private requestEndpoint: (channel: number, endMs: number | null) => void = () => {},
     private kwsFactory?: WorkerFactory | 'combined', turnFactory?: WorkerFactory, noise?:NoiseSuppressor, vadFactory?:WorkerFactory,
-    turnControl = false) {
+    turnControl = false, private readonly sharedMixedChannel = false) {
     this.ns=noise??new NoiseSuppressor();
     this.kwsCombined = kwsFactory === 'combined';
     this.kwsEnabled = Boolean(kwsFactory);
@@ -972,8 +972,13 @@ export class MeetingVoice {
     const identified = typeof participant === 'string' && participant.length > 0 && participant.length <= 512;
     const continuous = previous && Math.abs(stamp - previous.endMs) <= 80
       && (startSample === undefined || previous.nextSample === undefined || startSample === previous.nextSample);
-    // Meet glow metadata may disappear briefly; never carry identity across a decoder reset or a long gap.
-    participant = identified ? participant : continuous && stamp - (previous.identifiedMs ?? -Infinity) <= 1500 ? previous.participant : undefined;
+    // Meet per-speaker glow metadata may disappear briefly; shared mixed channels (Teams) must never
+    // carry a previous speaker's identity forward across silence or overlapping speakers.
+    participant = identified
+      ? participant
+      : !this.sharedMixedChannel && continuous && stamp - (previous.identifiedMs ?? -Infinity) <= 1500
+        ? previous.participant
+        : undefined;
     if (previous || this.inputs.size < 32) this.inputs.set(channel, {participant, endMs: stamp + pcm.length / 16,
       identifiedMs: identified ? stamp : continuous ? previous.identifiedMs : undefined,
       nextSample: startSample === undefined ? undefined : startSample + pcm.length});

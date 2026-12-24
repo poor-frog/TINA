@@ -1884,7 +1884,7 @@ export function MeetingDetailView({
               kind: "meeting",
               meeting_id: m?.id ?? targetMeetingId,
               native_id: m?.native_id ?? targetMeetingId,
-              ...(m?.platform ? { platform: m.platform } : {}),
+              ...(m?.platform ? { platform: platformApiSlug(m.platform) } : {}),
             }
           : undefined;
 

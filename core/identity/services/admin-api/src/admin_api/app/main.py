@@ -1779,12 +1779,12 @@ def create_app() -> FastAPI:
             config = _effective_transcription({**prefs, "runtime_enabled": "true"}, platform)
             backend = config["backend"]
             if backend not in counts:
-                endpoint = config.get("url")
-                if endpoint and endpoint == platform.get("viegem_url"):
+                endpoint = (config.get("url") or "").rstrip("/")
+                if endpoint and endpoint == (platform.get("viegem_url") or "").rstrip("/"):
                     backend = "viegem"
-                elif "nvidia" in counts and endpoint and endpoint == platform.get("nvidia_url"):
+                elif "nvidia" in counts and endpoint and endpoint == (platform.get("nvidia_url") or "").rstrip("/"):
                     backend = "nvidia"
-                elif "apple" in counts and endpoint and endpoint == platform.get("apple_url"):
+                elif "apple" in counts and endpoint and endpoint == (platform.get("apple_url") or "").rstrip("/"):
                     backend = "apple"
                 else:
                     backend = None
@@ -1865,6 +1865,17 @@ def create_app() -> FastAPI:
                     raise HTTPException(
                         status.HTTP_422_UNPROCESSABLE_ENTITY,
                         detail=f"{label} token is managed by deployment; update its dotenvx environment instead",
+                    )
+            for env_key, field_key, label in (
+                ("TINA_VIEGEM_URL", "viegem_url", "VieGem"),
+                ("TINA_NVIDIA_URL", "nvidia_url", "NVIDIA GPU"),
+                ("TINA_APPLE_URL", "apple_url", "Apple GPU"),
+            ):
+                env_val = os.environ.get(env_key)
+                if env_val and cleaned.get(field_key) and str(cleaned[field_key]).rstrip("/") != env_val.rstrip("/"):
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=f"{label} URL is managed by deployment; update its dotenvx environment instead",
                     )
         row = await db.get(PlatformSetting, key)
         merged = _apply_config_update(dict(row.value) if row is not None else {}, cleaned)

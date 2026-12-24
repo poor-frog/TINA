@@ -243,14 +243,15 @@ export function WebModelsPanel({
     email: "",
   });
   const [agentSummary, setAgentSummary] = useState<Record<string, string>>({});
-  const [effectiveTranscription, setEffectiveTranscription] = useState<{ label: string; source: string } | null>(null);
+  const [effectiveTranscription, setEffectiveTranscription] = useState<{ label: string; source: string; paused?: boolean } | null>(null);
   const [availableBackends, setAvailableBackends] = useState<string[]>(["default", "custom"]);
 
   const refreshTranscriptionMeta = useCallback(() => {
     void getTranscriptionPrefs()
       .then((prefs) => {
         setAvailableBackends(prefs.available_backends ?? ["default", "custom"]);
-        setEffectiveTranscription(transcriptionDisplay(prefs));
+        const display = transcriptionDisplay(prefs);
+        setEffectiveTranscription(display ? { ...display, paused: prefs.runtime_enabled === false } : null);
       })
       .catch(() => undefined);
   }, []);
@@ -338,8 +339,8 @@ export function WebModelsPanel({
                   {effectiveTranscription?.label || "VieGem ASR"}
                 </span>
                 <span className={styles.overviewMeta}>
-                  <span className={styles.statusDot} />
-                  <span>Active for meetings</span>
+                  <span className={styles.statusDot} style={effectiveTranscription?.paused ? { opacity: 0.4 } : undefined} />
+                  <span>{effectiveTranscription?.paused ? "Paused for your account" : "Active for meetings"}</span>
                 </span>
               </span>
             </button>
@@ -1360,18 +1361,20 @@ function LocalWebChatGPTAuthBand({
 function resolveManagedBackend(
   prefs: TranscriptionPrefs | null,
   runtime: AsrRuntime | null,
-): ManagedAsrBackend {
+): ManagedAsrBackend | null {
   if (runtime?.account.backend && ["viegem", "nvidia", "apple"].includes(runtime.account.backend)) {
     return runtime.account.backend;
   }
   if (prefs?.backend === "nvidia") return "nvidia";
   if (prefs?.backend === "apple") return "apple";
   if (prefs?.backend === "viegem") return "viegem";
-  if (!prefs?.backend || prefs.backend === "default") {
-    if (prefs?.effective?.backend === "nvidia") return "nvidia";
-    if (prefs?.effective?.backend === "apple") return "apple";
+  if (prefs?.backend && prefs.backend !== "default") {
+    return null;
   }
-  return "viegem";
+  if (prefs?.effective?.backend === "nvidia") return "nvidia";
+  if (prefs?.effective?.backend === "apple") return "apple";
+  if (prefs?.effective?.backend === "viegem") return "viegem";
+  return runtime?.account.backend === null ? null : "viegem";
 }
 
 function workerStateBadge(
@@ -1379,11 +1382,16 @@ function workerStateBadge(
   pending: boolean,
   worker: { running: boolean; ready: boolean; draining?: boolean } | undefined,
   runtimeLoaded: boolean,
+  runtimeFailed: boolean,
 ): { label: string; tone: "ready" | "muted" } {
   if (!configured) return { label: "Not available on this host", tone: "muted" };
   if (pending) return { label: "Starting…", tone: "muted" };
-  if (!runtimeLoaded && !worker) return { label: "Ready", tone: "ready" };
-  if (!worker) return { label: "Ready", tone: "ready" };
+  if (!worker) {
+    return {
+      label: runtimeFailed ? "Unavailable" : runtimeLoaded ? "Unavailable" : "Checking…",
+      tone: "muted",
+    };
+  }
   if (worker.draining) return { label: "Stopping…", tone: "muted" };
   if (worker.running) return worker.ready ? { label: "Running", tone: "ready" } : { label: "Starting…", tone: "muted" };
   return { label: "Stopped · Click to start", tone: "muted" };
@@ -1399,6 +1407,7 @@ function PersonalTranscriptionSection({
   const [runtime, setRuntime] = useState<AsrRuntime | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [runtimeFetchError, setRuntimeFetchError] = useState("");
+  const [prefsError, setPrefsError] = useState("");
   const [runtimeTarget, setRuntimeTarget] = useState<ManagedAsrBackend | null>(null);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
 
@@ -1408,24 +1417,42 @@ function PersonalTranscriptionSection({
   const [testResult, setTestResult] = useState<ConfigTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
   const pollInFlightRef = useRef(false);
+  const refreshSeqRef = useRef(0);
+  const prefsSeqRef = useRef(0);
+  const runtimeBusyRef = useRef(false);
   const hasRuntimeRef = useRef(false);
   const consecutivePollErrorsRef = useRef(0);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    runtimeBusyRef.current = runtimeBusy;
+  }, [runtimeBusy]);
+
+  useEffect(() => {
     let active = true;
     const refresh = async () => {
-      if (pollInFlightRef.current) return;
+      if (pollInFlightRef.current || runtimeBusyRef.current) return;
       pollInFlightRef.current = true;
+      const seq = ++refreshSeqRef.current;
       try {
         const val = await getAsrRuntime();
-        if (!active) return;
+        if (!active || seq !== refreshSeqRef.current || runtimeBusyRef.current) return;
         hasRuntimeRef.current = true;
         consecutivePollErrorsRef.current = 0;
-        setRuntime(val);
+        setRuntime((prev) =>
+          prev && val.account.revision < prev.account.revision ? prev : val,
+        );
         setRuntimeFetchError("");
       } catch {
-        if (!active) return;
+        if (!active || seq !== refreshSeqRef.current || runtimeBusyRef.current) return;
         consecutivePollErrorsRef.current += 1;
         if (!hasRuntimeRef.current || consecutivePollErrorsRef.current >= 2) {
           setRuntimeFetchError("ASR control is unavailable. Retry shortly.");
@@ -1443,11 +1470,15 @@ function PersonalTranscriptionSection({
   }, []);
 
   const loadPrefs = useCallback(async () => {
+    const seq = ++prefsSeqRef.current;
     try {
       const next = await getTranscriptionPrefs();
+      if (!mountedRef.current || seq !== prefsSeqRef.current) return;
       setPrefs(next);
-    } catch {
-      /* surfaced via runtime or action errors */
+      setPrefsError("");
+    } catch (err) {
+      if (!mountedRef.current || seq !== prefsSeqRef.current) return;
+      setPrefsError(presentError(err).headline);
     }
   }, []);
 
@@ -1471,6 +1502,8 @@ function PersonalTranscriptionSection({
 
   const applySelection = async (backend: ManagedAsrBackend, nextEnabled: boolean) => {
     if (updating) return;
+    runtimeBusyRef.current = true;
+    refreshSeqRef.current += 1;
     setRuntimeBusy(true);
     setRuntimeTarget(backend);
     setRuntimeError("");
@@ -1480,29 +1513,38 @@ function PersonalTranscriptionSection({
     try {
       const managedByController = !runtimeFetchError && runtime && backend in runtime.counts;
       if (managedByController) {
-        const current = await getAsrRuntime();
-        const saved = await setAsrRuntime(backend, nextEnabled, current.account.revision);
+        const saved = await setAsrRuntime(backend, nextEnabled, runtime.account.revision);
+        if (!mountedRef.current) return;
         hasRuntimeRef.current = true;
         consecutivePollErrorsRef.current = 0;
         setRuntime(saved);
         setRuntimeFetchError("");
         await loadPrefs();
-      } else if (nextEnabled) {
+      } else if (nextEnabled && !runtimeFetchError) {
         const saved = await setTranscriptionPrefs({ backend });
+        if (!mountedRef.current) return;
         setPrefs(saved);
-        void getAsrRuntime().then(setRuntime).catch(() => undefined);
       } else {
         throw new Error("ASR control is unavailable. Retry shortly.");
       }
+      if (!mountedRef.current) return;
       setSavedNote(true);
       onUpdated();
     } catch (err) {
+      if (!mountedRef.current) return;
       setRuntimeError(presentError(err).headline);
     } finally {
-      setRuntimeBusy(false);
-      setRuntimeTarget(null);
+      runtimeBusyRef.current = false;
+      if (mountedRef.current) {
+        setRuntimeBusy(false);
+        setRuntimeTarget(null);
+      }
     }
   };
+
+  useEffect(() => {
+    if (runtime?.last_error) setSavedNote(false);
+  }, [runtime?.last_error]);
 
   const runTest = async () => {
     setTesting(true);
@@ -1511,6 +1553,7 @@ function PersonalTranscriptionSection({
     try {
       setTestResult(await testTranscription());
     } catch (err) {
+      setSavedNote(false);
       setTestError(presentError(err).headline);
     } finally {
       setTesting(false);
@@ -1523,9 +1566,9 @@ function PersonalTranscriptionSection({
     return !!worker?.running && count > (activeBackend === id && enabled ? 1 : 0);
   });
 
-  const cpuState = workerStateBadge(cpuConfigured, updating && pendingBackend === "viegem", runtime?.workers.viegem, !!runtime);
-  const cudaState = workerStateBadge(cudaConfigured, updating && pendingBackend === "nvidia", runtime?.workers.nvidia, !!runtime);
-  const macState = workerStateBadge(macConfigured, updating && pendingBackend === "apple", runtime?.workers.apple, !!runtime);
+  const cpuState = workerStateBadge(cpuConfigured, updating && pendingBackend === "viegem", runtime?.workers.viegem, !!runtime, !!runtimeFetchError);
+  const cudaState = workerStateBadge(cudaConfigured, updating && pendingBackend === "nvidia", runtime?.workers.nvidia, !!runtime, !!runtimeFetchError);
+  const macState = workerStateBadge(macConfigured, updating && pendingBackend === "apple", runtime?.workers.apple, !!runtime, !!runtimeFetchError);
 
   const computeOptions = [
     {
@@ -1571,8 +1614,11 @@ function PersonalTranscriptionSection({
   ];
 
   const activeWorkerReady =
-    !runtime ||
-    (activeBackend in runtime.workers ? !!runtime.workers[activeBackend]?.ready : true);
+    !runtimeFetchError &&
+    !!runtime &&
+    activeBackend !== null &&
+    activeBackend in runtime.workers &&
+    !!runtime.workers[activeBackend]?.ready;
 
   return (
     <div className={styles.flow}>
@@ -1594,9 +1640,12 @@ function PersonalTranscriptionSection({
               aria-label="Transcription for my account"
               aria-checked={enabled}
               title="Enable or pause transcription for your account"
-              disabled={!runtime || updating || testing || !!runtimeFetchError}
+              disabled={!runtime || activeBackend === null || updating || testing || !!runtimeFetchError}
               className={styles.sttToggle}
-              onClick={() => void applySelection(activeBackend, !enabled)}
+              onClick={() => {
+                if (activeBackend === null) return;
+                void applySelection(activeBackend, !enabled);
+              }}
             >
               <span />
             </button>
@@ -1606,7 +1655,7 @@ function PersonalTranscriptionSection({
         <LucianRadioCards<ManagedAsrBackend>
           ariaLabel="Transcription compute backend"
           options={computeOptions}
-          value={activeBackend}
+          value={activeBackend ?? ("" as ManagedAsrBackend)}
           disabled={updating || testing}
           onChange={(next) => {
             if (next === activeBackend && enabled) return;
@@ -1648,9 +1697,19 @@ function PersonalTranscriptionSection({
           </div>
         </div>
 
-        {(runtimeError || runtimeFetchError) && (
+        {runtimeError && (
           <div role="alert" className={styles.alertDanger}>
-            {runtimeError || runtimeFetchError}
+            {runtimeError}
+          </div>
+        )}
+        {runtimeFetchError && (
+          <div role="alert" className={styles.alertDanger}>
+            {runtimeFetchError}
+          </div>
+        )}
+        {prefsError && (
+          <div role="alert" className={styles.alertDanger}>
+            {prefsError}
           </div>
         )}
         {runtime?.last_error && (

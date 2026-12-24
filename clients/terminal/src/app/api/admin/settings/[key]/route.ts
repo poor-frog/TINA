@@ -2,12 +2,21 @@
  *  transcription), proxied server-side to admin-api's internal-tier `/internal/settings/{key}`.
  *  Same gate + hiding as the infra panel: a VERIFIED allowlisted admin (../gate.ts) or a plain
  *  404, and the X-Internal-Secret never reaches the browser. Unlike /api/admin/overview this
- *  route WRITES (PUT) — admin-api validates fields. The managed VieGem credential stays
- *  write-only even on the browser-facing admin edge. */
+ *  route WRITES (PUT) — admin-api validates fields. Managed transcription worker credentials
+ *  (VieGem, NVIDIA GPU, Apple GPU, and generic/legacy tokens) stay write-only even on the
+ *  browser-facing admin edge. */
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "../../gate";
 
 export const dynamic = "force-dynamic";
+
+const TRANSCRIPTION_SECRET_FIELDS = [
+  "viegem_token",
+  "gipformer_token",
+  "nvidia_token",
+  "apple_token",
+  "token",
+] as const;
 
 async function proxy(req: NextRequest, key: string, method: "GET" | "PUT") {
   const admin = await requireAdmin();
@@ -32,7 +41,11 @@ async function proxy(req: NextRequest, key: string, method: "GET" | "PUT") {
     let body = await res.text();
     if (res.ok && key === "transcription") {
       const settings = JSON.parse(body);
-      if (settings.value) { delete settings.value.viegem_token; delete settings.value.gipformer_token; }
+      if (settings && typeof settings === "object" && settings.value && typeof settings.value === "object") {
+        for (const field of TRANSCRIPTION_SECRET_FIELDS) {
+          delete settings.value[field];
+        }
+      }
       body = JSON.stringify(settings);
     }
     return new NextResponse(body, {

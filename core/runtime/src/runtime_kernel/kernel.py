@@ -11,6 +11,7 @@ Quotas (O-RT-2): create() rejects the N+1th active workload for an owner via the
 count_for_owner."""
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -84,6 +85,16 @@ class Runtime:
         self.enforcer = enforcer
         # Live, non-serializable backend handles. Empty on a fresh process (post-restart).
         self._handles: dict[str, WorkloadHandle] = {}
+        self._locks_guard = threading.Lock()
+        self._workload_locks: dict[str, threading.RLock] = {}
+
+    def _workload_lock(self, workload_id: str) -> threading.RLock:
+        with self._locks_guard:
+            lock = self._workload_locks.get(workload_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._workload_locks[workload_id] = lock
+            return lock
 
     def _emit(self, workload_id: str, state: RuntimeState, **kw) -> RuntimeEvent:
         ev = RuntimeEvent(workloadId=workload_id, state=state, at=_now(), **kw)
@@ -185,6 +196,10 @@ class Runtime:
 
     # ── runtime.v1 operations ────────────────────────────────────────────────
     def create(self, spec: WorkloadSpec) -> WorkloadStatus:
+        with self._workload_lock(spec.workloadId):
+            return self._create_locked(spec)
+
+    def _create_locked(self, spec: WorkloadSpec) -> WorkloadStatus:
         # runtime.v1: workloadId is the caller-assigned IDEMPOTENCY KEY (ADR 0027). A create for a
         # workload that is still starting/running is a TOUCH — return the live status unchanged: no
         # respawn (the docker backend's name-conflict path would force-delete the RUNNING container,
@@ -319,67 +334,73 @@ class Runtime:
         return [self.get(r.spec.workloadId) for r in self.store.list()]
 
     def stop(self, workload_id: str, reason: StopReason = StopReason.stopped) -> WorkloadStatus:
-        record = self._record(workload_id)
-        status = record.status
-        if status.state in (RuntimeState.stopped, RuntimeState.destroyed):
+        with self._workload_lock(workload_id):
+            record = self._record(workload_id)
+            status = record.status
+            if status.state in (RuntimeState.stopped, RuntimeState.destroyed):
+                return status
+            status.state = RuntimeState.stopping
+            self._persist(record.spec, status)
+            self._emit(workload_id, RuntimeState.stopping)
+            h = self._handle_for(workload_id)                           # re-derives post-restart handles
+            if h is not None:
+                self.backend.terminate(h)                               # graceful SIGTERM + grace window
+                deadline = time.time() + self.grace_sec
+                while self.backend.exit_code(h) is None and time.time() < deadline:
+                    time.sleep(getattr(self.backend, "stop_poll_interval", 0.02))
+                if self.backend.exit_code(h) is None:
+                    self.backend.kill(h)                                # force after grace
+                code = self.backend.exit_code(h)
+            else:
+                code = None                                             # no live handle (post-restart stop)
+            status.state = RuntimeState.stopped
+            status.exitCode = code
+            status.stoppedAt = _now()
+            status.stopReason = reason
+            self._persist(record.spec, status)
+            if self.enforcer is not None:
+                self.enforcer.forget(workload_id)
+            self._emit(workload_id, RuntimeState.stopped, exitCode=code, stopReason=reason)
             return status
-        status.state = RuntimeState.stopping
-        self._persist(record.spec, status)
-        self._emit(workload_id, RuntimeState.stopping)
-        h = self._handle_for(workload_id)                           # re-derives post-restart handles
-        if h is not None:
-            self.backend.terminate(h)                               # graceful SIGTERM + grace window
-            deadline = time.time() + self.grace_sec
-            while self.backend.exit_code(h) is None and time.time() < deadline:
-                time.sleep(getattr(self.backend, "stop_poll_interval", 0.02))
-            if self.backend.exit_code(h) is None:
-                self.backend.kill(h)                                # force after grace
-            code = self.backend.exit_code(h)
-        else:
-            code = None                                             # no live handle (post-restart stop)
-        status.state = RuntimeState.stopped
-        status.exitCode = code
-        status.stoppedAt = _now()
-        status.stopReason = reason
-        self._persist(record.spec, status)
-        if self.enforcer is not None:
-            self.enforcer.forget(workload_id)
-        self._emit(workload_id, RuntimeState.stopped, exitCode=code, stopReason=reason)
-        return status
 
     def destroy(self, workload_id: str) -> WorkloadStatus:
-        record = self._record(workload_id)
-        h = self._handle_for(workload_id)                           # re-derives post-restart handles
-        if h is not None:
-            self.backend.cleanup(h)   # raises on an unconfirmed reclaim — destroyed is never a lie
-        self._handles.pop(workload_id, None)
-        status = record.status
-        status.state = RuntimeState.destroyed
-        self._persist(record.spec, status)
-        self._emit(workload_id, RuntimeState.destroyed)
-        return status
+        with self._workload_lock(workload_id):
+            record = self._record(workload_id)
+            h = self._handle_for(workload_id)                           # re-derives post-restart handles
+            if h is not None:
+                self.backend.cleanup(h)   # raises on an unconfirmed reclaim — destroyed is never a lie
+            self._handles.pop(workload_id, None)
+            status = record.status
+            status.state = RuntimeState.destroyed
+            self._persist(record.spec, status)
+            self._emit(workload_id, RuntimeState.destroyed)
+            return status
 
     def reclaim_stopped(self, workload_id: str) -> bool:
         """Reclaim an already-stopped workload's exited substrate container without force-killing
         a running workload. Returns True when reclaimed (or already gone), False if skipped."""
-        status = self.get(workload_id)
-        if status.state is not RuntimeState.stopped:
+        safe_cleanup = getattr(self.backend, "cleanup_exited", None)
+        if not callable(safe_cleanup):
+            # Never fall back to destructive backend.cleanup() on backends without a live-state check.
             return False
-        record = self._record(workload_id)
-        h = self._handle_for(workload_id)
-        if h is not None:
-            safe_cleanup = getattr(self.backend, "cleanup_exited", None)
-            if callable(safe_cleanup):
-                if not safe_cleanup(h):
-                    return False
-            else:
-                self.backend.cleanup(h)
-        self._handles.pop(workload_id, None)
-        status = record.status
-        status.state = RuntimeState.destroyed
-        self._persist(record.spec, status)
-        self._emit(workload_id, RuntimeState.destroyed)
-        return True
+        with self._workload_lock(workload_id):
+            status = self.get(workload_id)
+            if status.state is not RuntimeState.stopped:
+                return False
+            stopped_at = status.stoppedAt
+            record = self._record(workload_id)
+            h = self._handle_for(workload_id)
+            if h is not None and not safe_cleanup(h):
+                return False
+            current = self._record(workload_id)
+            if current.status.state is not RuntimeState.stopped or current.status.stoppedAt != stopped_at:
+                return False
+            self._handles.pop(workload_id, None)
+            status = current.status
+            status.state = RuntimeState.destroyed
+            self._persist(current.spec, status)
+            self._emit(workload_id, RuntimeState.destroyed)
+            return True
 
 
 def _coerce_registry(profiles) -> ProfileRegistry:

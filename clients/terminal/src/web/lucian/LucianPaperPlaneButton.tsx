@@ -32,6 +32,7 @@ export const PAPER_PLANE_FLIGHT_MS = 1100;
 export function buildPaperPlanePath(
   origin: { x: number; y: number },
   target?: { x: number; y: number } | null,
+  bounds?: { width: number; height: number },
 ): string {
   const x = Math.round(origin.x);
   const y = Math.round(origin.y);
@@ -44,13 +45,18 @@ export function buildPaperPlanePath(
       ` C${x - 115} ${y - 235} ${x - 10} ${y - 280} ${x + 90} ${y - 330}`
     );
   }
-  const tx = Math.round(target.x);
-  const ty = Math.round(target.y);
+  const pad = 12;
+  const maxX = bounds ? Math.max(pad, Math.round(bounds.width - pad)) : Number.POSITIVE_INFINITY;
+  const maxY = bounds ? Math.max(pad, Math.round(bounds.height - pad)) : Number.POSITIVE_INFINITY;
+  const clampX = (v: number) => Math.round(Math.max(pad, Math.min(maxX, v)));
+  const clampY = (v: number) => Math.round(Math.max(pad, Math.min(maxY, v)));
+  const tx = clampX(target.x);
+  const ty = clampY(target.y);
   const dy = ty - y;
-  const c1x = Math.round(Math.min(x - 65, tx - 35));
-  const c1y = Math.round(y + dy * 0.25);
-  const c2x = Math.round(Math.max(18, tx - 72));
-  const c2y = Math.round(ty - dy * 0.32);
+  const c1x = clampX(Math.min(x - 65, tx - 35));
+  const c1y = clampY(y + dy * 0.25);
+  const c2x = clampX(Math.max(18, tx - 72));
+  const c2y = clampY(ty - dy * 0.32);
   return `M${x} ${y} C${c1x} ${c1y} ${c2x} ${c2y} ${tx} ${ty}`;
 }
 
@@ -125,7 +131,7 @@ export function LucianPaperPlaneSky({
           }
         : null;
 
-    const d = buildPaperPlanePath({ x, y }, target);
+    const d = buildPaperPlanePath({ x, y }, target, { width: w, height: h });
 
     tr.setAttribute("d", d);
     mk.setAttribute("d", d);

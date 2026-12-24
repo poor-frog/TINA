@@ -270,7 +270,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
           env.TINA_VOICE_TURN_SHADOW==='1'?nativeTurnWorker:undefined,remoteNoise,
           env.TINA_LIVEKIT_VAD_SHADOW==='1'&&env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
             ?livekitVadFactory(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN):undefined,
-          env.TINA_VOICE_TURN_SHADOW==='1' && env.TINA_VOICE_TURN_CONTROL==='1')
+          env.TINA_VOICE_TURN_SHADOW==='1' && env.TINA_VOICE_TURN_CONTROL==='1',
+          inv.platform === 'teams')
       : undefined;
     if (!voice) remoteNoise?.setEnabled(true);
     botPipeline = createBotPipeline(inv, transcript, {

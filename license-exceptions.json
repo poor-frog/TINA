@@ -36,17 +36,17 @@
     {
       "package": "@img/sharp-libvips",
       "license": "LGPL-3.0-or-later",
-      "reason": "libvips native binary behind `sharp`. LGPL is weak copyleft; it is used unmodified and dynamically linked (a separate .dylib/.so loaded at runtime, never statically bundled into our JS), so it qualifies as FINOS/ASF Category B. It enters transitively via @huggingface/transformers' IMAGE pipeline; TINA's mixed lane is AUDIO-only and never instantiates it.",
-      "disposition": "Logged exception AND pruned from the deployment artifact (`--no-optional` / omit @img/sharp-*), so no LGPL binary ships.",
-      "scope": "@tina/mixed-pipeline (transitive, build-time only)",
+      "reason": "libvips native binary behind `sharp`. LGPL is weak copyleft; it is used unmodified and dynamically linked (a separate .dylib/.so loaded at runtime, never statically bundled into our JS), so it qualifies as FINOS/ASF Category B. Enters transitively via `@huggingface/transformers` (audio-only mixed lane) and as an optional dependency of `next@15.5.21`.",
+      "disposition": "Logged Category-B exception retained as an unmodified dynamically loaded native binary with upstream notices. Note: `clients/terminal/Dockerfile` runs `npm ci --omit=dev` (without `--omit=optional`), so Linux `@img/sharp-libvips-*` binaries still install in the terminal image.",
+      "scope": "@tina/mixed-pipeline (build/dev) and clients/terminal (optional Next.js image dependency)",
       "approved": "ADR-0004"
     },
     {
       "package": "@img/sharp-win32",
       "license": "Apache-2.0 AND LGPL-3.0-or-later",
-      "reason": "Windows prebuilt `sharp` binary package that bundles the unmodified libvips DLL alongside Apache-2.0 bindings (the Windows counterpart to `@img/sharp-libvips-*` on Linux/macOS). Enters transitively via @huggingface/transformers' IMAGE pipeline; TINA's mixed lane is AUDIO-only and never instantiates it.",
-      "disposition": "Logged exception AND pruned from the deployment artifact (`--no-optional` / omit @img/sharp-*), so no LGPL binary ships.",
-      "scope": "@tina/mixed-pipeline (transitive, Windows dev/build-time only)",
+      "reason": "Windows prebuilt `sharp` binary package that bundles the unmodified libvips DLL alongside Apache-2.0 bindings (the Windows counterpart to `@img/sharp-libvips-*` on Linux/macOS). Enters transitively via `@huggingface/transformers` (audio-only mixed lane) and as an optional dependency of `next@15.5.21`.",
+      "disposition": "Logged Category-B exception for Windows dev/build environments; Linux Docker images do not install win32 optional packages, though `npm ci --omit=dev` still installs the Linux `@img/sharp-libvips-*` counterpart.",
+      "scope": "@tina/mixed-pipeline and clients/terminal (optional Windows dev/build-time only)",
       "approved": "ADR-0004"
     },
     {

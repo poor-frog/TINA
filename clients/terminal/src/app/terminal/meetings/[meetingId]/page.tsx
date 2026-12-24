@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 export const dynamic = "force-dynamic";
 
 export default async function TerminalMeetingPage() {
-  if (process.env.NEXT_PUBLIC_SHOW_TERMINAL_SWITCH !== "1" && !(await requireAdmin())) {
+  if (!(await requireAdmin())) {
     redirect("/");
   }
   return <App />;

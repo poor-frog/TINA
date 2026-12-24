@@ -184,4 +184,40 @@ describe("WebModelsPanel 1-click Speech-to-Text compute selector", () => {
       }),
     );
   });
+
+  it("shows unavailable state (never fake Ready) when runtime fails and reuses displayed revision on update", async () => {
+    vi.mocked(settingsApi.getAsrRuntime).mockRejectedValue(new Error("control plane down"));
+    render(<WebModelsPanel scopeMode="personal" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
+
+    await screen.findByText("ASR control is unavailable. Retry shortly.");
+    expect(screen.queryByText(/^Ready$/i)).toBeNull();
+    expect(screen.queryByText(/^Running$/i)).toBeNull();
+    const powerSwitch = screen.getByRole("switch", { name: "Transcription for my account" }) as HTMLButtonElement;
+    expect(powerSwitch.disabled).toBe(true);
+    const testBtn = screen.getByRole("button", { name: /Test connection/i }) as HTMLButtonElement;
+    expect(testBtn.disabled).toBe(true);
+    cleanup();
+
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getModelPrefs).mockResolvedValue({});
+    vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue(runtimeFixture("viegem", true, true));
+    vi.mocked(settingsApi.getTranscriptionPrefs).mockResolvedValue({
+      backend: "viegem",
+      default_backend: "viegem",
+      available_backends: ["default", "custom", "viegem", "nvidia"],
+      effective: { backend: "viegem", label: "VieGem + LM", model: "5CD-AI/VieGem-ASR", source: "user" },
+    });
+    vi.mocked(settingsApi.setAsrRuntime).mockResolvedValue(runtimeFixture("nvidia", true, true));
+
+    render(<WebModelsPanel scopeMode="personal" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
+    const group = await screen.findByRole("radiogroup", { name: "Transcription compute backend" });
+    const cuda = within(group).getByRole("radio", { name: "GPU (CUDA)" }) as HTMLInputElement;
+    await waitFor(() => expect(cuda.disabled).toBe(false));
+    const callsBeforeClick = vi.mocked(settingsApi.getAsrRuntime).mock.calls.length;
+    fireEvent.click(cuda);
+    await waitFor(() => expect(settingsApi.setAsrRuntime).toHaveBeenCalledWith("nvidia", true, 2));
+    expect(vi.mocked(settingsApi.getAsrRuntime).mock.calls.length).toBe(callsBeforeClick);
+  });
 });

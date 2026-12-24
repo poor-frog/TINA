@@ -143,6 +143,7 @@ def _optional_positive_int(env_key: str) -> int | None:
 
 
 def _optional_ttl_sec(env_key: str, default_sec: float) -> float | None:
+    import math
     raw = (os.getenv(env_key) or "").strip()
     if not raw:
         return default_sec
@@ -150,6 +151,9 @@ def _optional_ttl_sec(env_key: str, default_sec: float) -> float | None:
         val = float(raw)
     except ValueError:
         logger.warning("ignoring non-numeric %s=%r; using default %.0fs", env_key, raw, default_sec)
+        return default_sec
+    if not math.isfinite(val):
+        logger.warning("ignoring non-finite %s=%r; using default %.0fs", env_key, raw, default_sec)
         return default_sec
     return val if val > 0 else None
 

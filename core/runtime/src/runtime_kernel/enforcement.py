@@ -14,10 +14,13 @@ A profile may pin idleTimeoutSec=0 (meeting-bot — lifetime managed externally)
 limit, matching 0.11's `idle_timeout: 0` semantics."""
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 from .clock import Clock, SystemClock
 from .models import RuntimeState, StopReason
+
+logger = logging.getLogger(__name__)
 
 
 class Enforcer:
@@ -123,6 +126,9 @@ class Enforcer:
             except KeyError:
                 self._stopped_at.pop(wid, None)
                 continue
+            except Exception as exc:
+                logger.warning("sweep_stopped: failed to inspect %s: %s", wid, exc)
+                continue
             if status.state is RuntimeState.running or status.state is RuntimeState.starting:
                 self._stopped_at.pop(wid, None)
                 continue
@@ -137,11 +143,18 @@ class Enforcer:
             if ttl is None or now - stopped_since < ttl:
                 continue
             reclaim_fn = getattr(self.runtime, "reclaim_stopped", None)
-            if callable(reclaim_fn):
-                ok = reclaim_fn(wid)
-            else:
-                self.runtime.destroy(wid)
-                ok = True
+            try:
+                if callable(reclaim_fn):
+                    ok = reclaim_fn(wid)
+                else:
+                    self.runtime.destroy(wid)
+                    ok = True
+            except KeyError:
+                self._stopped_at.pop(wid, None)
+                continue
+            except Exception as exc:
+                logger.warning("sweep_stopped: failed to reclaim %s: %s", wid, exc)
+                continue
             if ok:
                 self._stopped_at.pop(wid, None)
                 reclaimed.append(wid)

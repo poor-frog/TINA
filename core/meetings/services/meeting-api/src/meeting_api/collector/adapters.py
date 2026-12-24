@@ -503,7 +503,13 @@ class SqlAlchemyTranscriptStore:
             if meeting is None or (meeting.data or {}).get("artifact_deletion"):
                 return None
             data = dict(meeting.data or {})
-            rows = (await db.execute(select(Transcription).where(Transcription.meeting_id == meeting_id))).scalars().all()
+            rows = (
+                await db.execute(
+                    select(Transcription)
+                    .where(Transcription.meeting_id == meeting_id)
+                    .order_by(Transcription.start_time.asc(), Transcription.id.asc())
+                )
+            ).scalars().all()
             segments = [{"segment_id": r.segment_id, "speaker": r.speaker, "session_uid": r.session_uid} for r in rows if r.segment_id]
             identity = {"id": meeting.id, "platform": meeting.platform, "native_meeting_id": meeting.platform_specific_id}
             changed = observe(data, identity, segments)
@@ -550,7 +556,13 @@ class SqlAlchemyTranscriptStore:
             if deletion and deletion.get("state", "completed") == "completed":
                 return None
             edits = data.get("transcript_edits") or {}
-            rows = (await db.execute(select(Transcription).where(Transcription.meeting_id == meeting_id))).scalars().all()
+            rows = (
+                await db.execute(
+                    select(Transcription)
+                    .where(Transcription.meeting_id == meeting_id)
+                    .order_by(Transcription.start_time.asc(), Transcription.id.asc())
+                )
+            ).scalars().all()
             sessions = {r.segment_id: r.session_uid for r in rows}
             pg = await self._transcript_pg_part(db, meeting, seg_rows=rows)
         doc = await self._merge_live_segments(pg, viewer_is_owner=True)
