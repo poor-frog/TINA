@@ -61,6 +61,11 @@ overrides:
   # undici >=7.0.0 <7.29.0: one high + four moderate advisories. Dev-only here (jsdom under
   # vitest in the terminal and join packages), but Dependabot scores the lockfile, not the scope.
   "undici@>=7.0.0 <7.29.0": "^7.29.0"
+  # vite >=8.0.0 <8.2.5: dev-server RCE / high advisories (GHSA-p4f5-76q4-ffq7).
+  "vite@>=8.0.0 <8.2.5": ">=8.2.5"
+  # tar <7.5.21: DoS/path-traversal advisories (GHSA-23hp-3jrh-7fpw). Only pulled by
+  # @discordjs/node-pre-gyp under optional @discordjs/opus (build skipped via allowBuilds).
+  "@discordjs/node-pre-gyp>tar": "^7.5.21"
   # Unify rxjs and @ag-ui/client's zod peer across @tina/terminal and @copilotkit/* so pnpm does
   # not install split copies (AbstractAgent private _threadId and Observable<BaseEvent> type errors).
   # zod 3.25.76 natively exports both "zod" and "zod/v4" (matching @copilotkit/runtime's ^3.25.18).
