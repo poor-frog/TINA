@@ -2028,7 +2028,7 @@ export function MeetingSidePanel({
               label: "Ask Tina",
               icon: (
                 <span className={styles.tinaOrb} aria-hidden="true">
-                  <WebIcon name="tinaAsk" size={11} />
+                  <WebIcon name="sparkleSmall" size={13} />
                 </span>
               ),
             },
