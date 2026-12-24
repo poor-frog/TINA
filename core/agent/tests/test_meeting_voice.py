@@ -56,6 +56,12 @@ def test_chatgpt_pilot_matches_room_and_blocks_non_transcript_sources(voice, mon
     assert client.get(ready, headers=HEADERS).status_code == 200
     policy['allow_web_search'] = True
     assert client.get(ready, headers=HEADERS).status_code == 409
+    row['platform'] = 'teams'
+    assert client.get(ready, headers=HEADERS).status_code == 409
+    policy['allow_web_search'] = False
+    assert client.get(ready, headers=HEADERS).status_code == 200
+    row['platform'] = 'google_meet'
+    policy['allow_web_search'] = True
     row['native_meeting_id'] = 'other'
     assert client.get(ready, headers=HEADERS).status_code == 200
     assert client.get(ready, headers=HEADERS | {'X-User-Id': '8'}).status_code == 404

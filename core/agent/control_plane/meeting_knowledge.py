@@ -599,7 +599,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             raise HTTPException(404, 'Meeting unavailable')
         policy = source_policy if source_policy is not None else (row.get('data') or {}).get('voice_assistant') or {}
         if (subject == os.environ.get('TINA_CHATGPT_VOICE_OWNER')
-                and row.get('platform') == 'google_meet'
+                and row.get('platform') in ('google_meet', 'teams')
                 and (row.get('platform_specific_id') or row.get('native_meeting_id')) == os.environ.get('TINA_CHATGPT_VOICE_ROOM')
                 and os.environ.get('TINA_CHATGPT_VOICE_SECRET_ARN')):
             if (not policy.get('include_transcript') or policy.get('agent_backend') != 'completion'
