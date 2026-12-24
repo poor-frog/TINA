@@ -14,8 +14,15 @@ function hashName(name: string): number {
   return h;
 }
 
+const ROLE_SUFFIX_RE =
+  /\s*\((?:guest|external|organizer|presenter|host|you|ban|bạn|khach|khách|unverified)\)\s*$/i;
+
 function normalizePersonTokens(raw?: string | null): string[] {
-  return (raw || "")
+  let cleaned = (raw || "").trim();
+  while (ROLE_SUFFIX_RE.test(cleaned)) {
+    cleaned = cleaned.replace(ROLE_SUFFIX_RE, "").trim();
+  }
+  return cleaned
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[đĐ]/g, "d")
@@ -26,9 +33,43 @@ function normalizePersonTokens(raw?: string | null): string[] {
     .filter(Boolean);
 }
 
+/** Match an abbreviated display name (e.g. Microsoft Teams "v nam", "T. V. Nam", "Nam V.")
+ *  against a full name (e.g. "Nam Thái Việt"). Requires >= 2 tokens in `shorter`, every
+ *  multi-char token matching an exact distinct token in `longer` (with >= 1 full-token match),
+ *  and every single-char initial matching the leading letter of a distinct unused token. */
+function matchesAbbreviatedTokens(shorter: string[], longer: string[]): boolean {
+  if (shorter.length < 2 || shorter.length > longer.length) return false;
+  const fullTokens = shorter.filter((t) => t.length >= 2);
+  const initialTokens = shorter.filter((t) => t.length === 1);
+  if (fullTokens.length === 0) return false;
+
+  const used = new Array<boolean>(longer.length).fill(false);
+  for (const token of fullTokens) {
+    const idx = longer.findIndex((cand, i) => !used[i] && cand === token);
+    if (idx < 0) return false;
+    used[idx] = true;
+  }
+  if (initialTokens.length === 0) return true;
+
+  const matchInitials = (pos: number): boolean => {
+    if (pos === initialTokens.length) return true;
+    const ch = initialTokens[pos];
+    for (let i = 0; i < longer.length; i += 1) {
+      if (!used[i] && longer[i].startsWith(ch)) {
+        used[i] = true;
+        if (matchInitials(pos + 1)) return true;
+        used[i] = false;
+      }
+    }
+    return false;
+  };
+  return matchInitials(0);
+}
+
 /** Match a speaker/participant display name against the signed-in user so we show
- *  their real profile photo (including Vietnamese diacritics / reversed name order)
- *  without leaking the user's photo onto other meeting participants. */
+ *  their real profile photo (including Vietnamese diacritics, reversed name order,
+ *  and abbreviated Teams forms like "v nam" for "Nam Thái Việt") without leaking
+ *  the user's photo onto other meeting participants. */
 export function resolveUserAvatarImage(
   personName?: string | null,
   user?: { name?: string | null; image?: string | null } | null,
@@ -42,6 +83,12 @@ export function resolveUserAvatarImage(
   const userSet = new Set(userTokens);
   const [smaller, larger] = personSet.size <= userSet.size ? [personSet, userSet] : [userSet, personSet];
   if (smaller.size >= 2 && [...smaller].every((t) => larger.has(t))) return user.image;
+  if (
+    matchesAbbreviatedTokens(personTokens, userTokens) ||
+    matchesAbbreviatedTokens(userTokens, personTokens)
+  ) {
+    return user.image;
+  }
   return null;
 }
 
