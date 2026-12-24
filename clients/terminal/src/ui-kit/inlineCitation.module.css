@@ -199,14 +199,14 @@
 :global(html[data-theme="light"]) .pill {
   border-color: rgba(15, 23, 42, 0.11);
   background: rgba(15, 23, 42, 0.045);
-  color: #334155;
+  color: var(--tw-text-2, var(--t2));
 }
 
 :global(html[data-theme="light"]) .pill:hover,
 :global(html[data-theme="light"]) .pill[aria-expanded="true"] {
   background: rgba(23, 107, 91, 0.1);
   border-color: rgba(23, 107, 91, 0.34);
-  color: #0f172a;
+  color: var(--tw-text, var(--t1));
 }
 
 :global(html[data-theme="light"]) .card {

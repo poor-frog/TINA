@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 const api = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), toggle: vi.fn(), remove: vi.fn() }));
-vi.mock('../routinesApi', () => ({ listRoutines: api.list, saveRoutine: api.save, setRoutineEnabled: api.toggle, deleteRoutine: api.remove }));
+vi.mock('../routinesApi', () => ({ ROUTINES_CHANGED_EVENT: 'tina:routines-changed', listRoutines: api.list, saveRoutine: api.save, setRoutineEnabled: api.toggle, deleteRoutine: api.remove }));
 import { RoutinesBoard } from '../routines';
 import { routineCreationPrompt } from '../chat';
 afterEach(() => { cleanup(); vi.clearAllMocks(); });

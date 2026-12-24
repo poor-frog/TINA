@@ -528,7 +528,7 @@
   background:
     radial-gradient(50% 90% at 15% 100%, rgba(23, 107, 91, 0.28), transparent 72%),
     radial-gradient(45% 80% at 78% 100%, rgba(110, 231, 183, 0.32), transparent 74%),
-    #f1f2ef;
+    var(--lp-bg);
   border-top: 1px solid rgba(13, 40, 0, 0.12);
 }
 
@@ -541,7 +541,7 @@
   padding: 36px 36px 40px;
   max-width: 1180px;
   margin: 0 auto;
-  color: #0d2800;
+  color: var(--lp-ink-on-lime);
 }
 
 .footerBrand {
@@ -569,15 +569,15 @@
 }
 
 .footerLinks a {
-  color: #0d2800;
+  color: var(--lp-ink-on-lime);
   text-decoration: underline;
   text-underline-offset: 4px;
   text-decoration-color: rgba(13, 40, 0, 0.3);
 }
 
 .footerLinks a:hover {
-  color: #176b5b;
-  text-decoration-color: #176b5b;
+  color: var(--lp-teal);
+  text-decoration-color: var(--lp-teal);
 }
 
 /* ---------- Responsive ---------- */

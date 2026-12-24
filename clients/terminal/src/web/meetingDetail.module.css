@@ -1725,12 +1725,12 @@
 
 .metaSelectContent {
   width: max-content;
-  min-width: max(var(--radix-select-trigger-width), 196px);
+  min-width: max(var(--radix-select-trigger-width, 0px), 196px);
 }
 
 .metaSelectContentWide {
   width: max-content;
-  min-width: max(var(--radix-select-trigger-width), 276px);
+  min-width: max(var(--radix-select-trigger-width, 0px), 276px);
 }
 
 .langSelectIcon {
@@ -3041,7 +3041,7 @@
   width: 17px;
   height: 17px;
   border-radius: 999px;
-  background: var(--mt-surface-elevated, var(--tw-card));
+  background: var(--mt-surface, var(--tw-card));
   border: 1px solid color-mix(in srgb, var(--mt-mint) 40%, transparent);
   color: var(--mt-mint);
 }
