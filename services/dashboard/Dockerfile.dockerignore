@@ -19,3 +19,4 @@ services/dashboard/.next
 services/dashboard/.env
 services/dashboard/.env.*
 services/dashboard/src/lib/release-version.generated.json
+services/dashboard/src/app/branding-tokens.generated.css
