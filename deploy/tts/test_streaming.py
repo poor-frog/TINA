@@ -105,5 +105,29 @@ class HttpStreamTests(unittest.TestCase):
             with self.assertRaises(http.client.IncompleteRead):response.read()
         self.assertFalse(self.server.busy.locked())
 
+    def test_slow_client_drain_does_not_hold_synthesis_lock_for_other_rooms(self):
+        # Room 1 generates a large chunk fast (like ONNX) while its socket stays unread (like 1x paplay).
+        # The synthesis lock must release as soon as synthesis ends so Room 2 serves immediately.
+        big_pcm = b'\x01\x00' * 150000  # 300 KB (> default TCP socket send buffer)
+        self.engine.stream = lambda text: iter_with_close([big_pcm if text == 'room one' else b'\x02\x00' * 100])
+        conn = socket.create_connection(self.server.server_address, timeout=2)
+        payload = b'{"input":"room one"}'
+        try:
+            conn.sendall(
+                f'POST /v1/audio/speech HTTP/1.1\r\nHost: localhost\r\nX-API-Key: {test_server.TOKEN}\r\n'
+                f'Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n\r\n'.encode() + payload
+            )
+            # Wait briefly for synthesis producer to finish without reading Room 1's response socket.
+            deadline = time.monotonic() + 2
+            while self.server.busy.locked() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(self.server.busy.locked(), 'synthesis lock must release before slow client drains')
+            # Room 2 must immediately succeed while Room 1's socket is still open and unread.
+            status, _, audio = test_server.ServerTests.call(self, {'input': 'room two'})
+            self.assertEqual(status, 200)
+            self.assertEqual(audio, b'\x02\x00' * 100)
+        finally:
+            conn.close()
+
 
 if __name__=='__main__':unittest.main()

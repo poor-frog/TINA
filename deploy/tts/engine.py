@@ -16,13 +16,14 @@ ACK_TEXT = "Dạ, em nghe."
 SUMMARY_NOTICE = "Em đang tổng hợp, bạn chờ một chút nhé."
 # Keep these public phrases aligned with the bot's VOICE_NOTICES catalog.
 WAKE_TEXTS = (ACK_TEXT, "Em đây, bạn nói đi.", "Dạ, bạn cứ nói nhé.", "Dạ, em đây.")
-WAIT_TEXTS = ("Đợi em chút nhé.", "Em đang xử lý yêu cầu nhé.", "Em cần thêm một chút thời gian nhé.", "Chờ em một lát nhé.")
+WAIT_TEXTS = ("Em đang kiểm tra một chút nhé.", "Em đang xử lý yêu cầu nhé.", "Em cần thêm một chút thời gian nhé.", "Em đang xem lại thông tin nhé.")
 SUMMARY_TEXTS = (SUMMARY_NOTICE, "Em đang tổng hợp thông tin nhé.", "Em tổng hợp lại một chút nhé.", "Em gom lại các ý chính nhé.")
 PROGRESS_TEXTS = ("Em đang tìm trong nội dung cuộc họp nhé.", "Em đang tìm trong tài liệu được chia sẻ nhé.",
                   "Em đang tìm thông tin trên web nhé.", "Em đang đọc kỹ phần liên quan nhé.", "Em đang soạn bản nháp nhé.")
 # Keep old fixed phrases routable while existing bot images are still in use.
 FIXED_TEXTS = WAKE_TEXTS + WAIT_TEXTS + SUMMARY_TEXTS + PROGRESS_TEXTS + (
     "Em chưa lấy được câu trả lời lúc này. Bạn có thể xem trạng thái trên TINA Terminal.",
+    "Đợi em chút nhé.", "Chờ em một lát nhé.",
     "Để em kiểm tra nhé.", "Em đang kiểm tra thông tin nhé.")
 
 
