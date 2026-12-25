@@ -312,6 +312,7 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
     task_flows = TaskFlowStore(redis, playback)
     handoffs = VoiceHandoffs(redis, playback)
     ready_inflight: dict[str, asyncio.Task[tuple[bool, str | None]]] = {}
+    warm_inflight: dict[str, asyncio.Task[bool]] = {}
     audio_inflight: dict[str, asyncio.Task[bytes]] = {}
     pooled_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
 
@@ -773,7 +774,12 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
         except ValueError as exc:
             raise HTTPException(409, 'Voice settings changed; reload before saving') from exc
         # Any policy change cancels in-flight thought/playback, including a source revocation.
-        await publisher.publish(leave_command_channel(mid), json.dumps({'action': 'speak_stop'}))
+        # DB revision is already committed above, so a transient Redis publish glitch must not turn
+        # a committed save into HTTP 500 (which strands clients on a stale revision -> 409 loop).
+        try:
+            await publisher.publish(leave_command_channel(mid), json.dumps({'action': 'speak_stop'}))
+        except Exception:
+            log.warning('Failed to publish speak_stop after voice policy update for meeting %s', mid)
         return {'policy': saved, 'runtime': {'state': 'OFF' if not body.enabled else 'QUIET'}}
 
     @router.get('/bots/voice/{mid}/{session}/config', include_in_schema=False)
@@ -848,17 +854,54 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
         if ready and speech_profile:
             warm_key = f'meeting:voice:{mid}:{session}:warm:{hashlib.sha256(speech_profile.encode()).hexdigest()[:16]}'
             if not await redis.get(warm_key):
-                try:
-                    timeout_kw = {'timeout': 4} if client_factory is httpx.AsyncClient else {}
-                    async with http_client(4) as client:
-                        response=await client.post(os.environ.get('TTS_SERVICE_URL','').rstrip('/')+'/v1/voices/warm',
-                            headers={'X-API-Key':os.environ.get('TTS_API_TOKEN','')},json={'profile':speech_profile,'meeting_id':mid}, **timeout_kw)
-                        ready=response.status_code==200 and response.json().get('ready') is True
-                except (httpx.HTTPError,ValueError):ready=False
-                if ready:
-                    await redis.set(warm_key,'1',ex=15)
-                else:
-                    reason='tts_unavailable'
+                def _warm_ttl() -> int:
+                    raw_ttl = os.environ.get('TINA_VOICE_WARM_TTL_SECONDS', '3600').strip()
+                    try:
+                        parsed = int(raw_ttl)
+                    except ValueError:
+                        return 3600
+                    return max(15, min(86400, parsed))
+
+                async def _warm_profile() -> bool:
+                    ok = False
+                    try:
+                        timeout_kw = {'timeout': 4} if client_factory is httpx.AsyncClient else {}
+                        async with http_client(4) as client:
+                            response = await client.post(
+                                os.environ.get('TTS_SERVICE_URL', '').rstrip('/') + '/v1/voices/warm',
+                                headers={'X-API-Key': os.environ.get('TTS_API_TOKEN', '')},
+                                json={'profile': speech_profile, 'meeting_id': mid},
+                                **timeout_kw,
+                            )
+                            ok = response.status_code == 200 and response.json().get('ready') is True
+                    except (httpx.HTTPError, ValueError):
+                        ok = False
+                    if ok:
+                        await redis.set(warm_key, '1', ex=_warm_ttl())
+                    return ok
+
+                # Coalesce concurrent warmup probes so bot polls/prefetches never stampede TTS.
+                wtask = warm_inflight.get(warm_key)
+                if wtask is None or wtask.done():
+                    wtask = asyncio.create_task(_warm_profile())
+                    warm_inflight[warm_key] = wtask
+                    def _cleanup_warm(done_task: asyncio.Task, key: str = warm_key) -> None:
+                        if warm_inflight.get(key) is done_task:
+                            warm_inflight.pop(key, None)
+                        if not done_task.cancelled():
+                            with suppress(BaseException):
+                                done_task.exception()
+                    wtask.add_done_callback(_cleanup_warm)
+                warm_ok = await asyncio.shield(wtask)
+                if not warm_ok:
+                    # Never flip `ready=False` mid-turn while this session actively holds the
+                    # room speech lock (which would abort a multi-sentence answer mid-speech).
+                    held_lock = await redis.get(f'meeting:voice:{mid}:lock')
+                    if isinstance(held_lock, bytes):
+                        held_lock = held_lock.decode()
+                    if not (held_lock and held_lock.startswith(f'{session}:')):
+                        ready = False
+                        reason = 'tts_unavailable'
         current_progress = None
         if ready and policy.enabled:
             raw_progress, held = await redis.mget(f'meeting:voice:{mid}:progress', f'meeting:voice:{mid}:lock')

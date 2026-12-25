@@ -66,7 +66,9 @@ class PlaybackStore:
                     pipe.multi()
                     pipe.set(key, json.dumps(result), ex=600)
                     if result["state"] not in TERMINAL:
-                        pipe.set(active_key, command_id, ex=200)
+                        # Align with the 360s voice room reservation (`meeting:voice:{mid}:lock`)
+                        # so long multi-sentence recaps cannot lose active speech ownership early.
+                        pipe.set(active_key, command_id, ex=360)
                     elif active == command_id:
                         pipe.delete(active_key)
                     await pipe.execute()

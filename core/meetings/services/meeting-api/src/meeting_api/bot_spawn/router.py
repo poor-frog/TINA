@@ -15,6 +15,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import os
+import re
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
@@ -65,6 +66,10 @@ NATIVE_MEETING_ID_MAX_LEN = 255
 #: carries them — Meet dash-codes (`abc-defg-hij`), Zoom digits, Teams `19:…@thread.v2` / bare
 #: short ids, and Jitsi rooms all exclude `? # & = /` and whitespace (see collector.meeting_link).
 NATIVE_MEETING_ID_URL_CHARS = "?#&=/"
+# Classic Teams meetup-join thread IDs embed Base64 (`=`/`==` padding) before `@thread.v2`.
+# Allow `=` strictly as trailing Base64 padding inside this exact shape while continuing to reject
+# query strings (`?p=…`), fragments, path separators, whitespace, and stray `=` everywhere else.
+_TEAMS_THREAD_ID_RE = re.compile(r"^19:meeting_[A-Za-z0-9+_-]{1,220}={0,2}@thread\.v2$", re.IGNORECASE)
 
 #: Top-level body keys that MEAN "passcode" but are not the api.v1 field. A caller who reaches for
 #: one of these is asking for a credential to be used; accepting the request and ignoring the key
@@ -354,8 +359,8 @@ def build_router(
                     status_code=422,
                     detail=(
                         f"teams_base_host '{teams_base_host}' is not a Teams web client host — "
-                        "use teams.microsoft.com, teams.live.com, gov.teams.microsoft.us or "
-                        "dod.teams.microsoft.us"
+                        "use teams.microsoft.com, teams.live.com, teams.cloud.microsoft, "
+                        "gov.teams.microsoft.us or dod.teams.microsoft.us"
                     ),
                 )
         # api.v1 promise: a meeting_url provided WITHOUT native_meeting_id is parsed to extract
@@ -421,7 +426,11 @@ def build_router(
             # (`397421056486982?p=X8hc…`) is short and control-free, so it passed both guards above,
             # then built a broken join URL and stored an unfindable id. Refuse at the door and name
             # the fix. Whitespace beyond the control range (a literal space) is caught here too.
-            if any(ch in NATIVE_MEETING_ID_URL_CHARS or ch.isspace() for ch in native_meeting_id):
+            disallowed_chars = (
+                "?#&/" if platform == "teams" and _TEAMS_THREAD_ID_RE.match(native_meeting_id)
+                else NATIVE_MEETING_ID_URL_CHARS
+            )
+            if any(ch in disallowed_chars or ch.isspace() for ch in native_meeting_id):
                 raise HTTPException(
                     status_code=422,
                     detail=(

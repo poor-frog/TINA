@@ -194,6 +194,12 @@ class TestHostnameSpoofing:
         assert parse_meeting_url("https://eu.teams.microsoft.com/meet/9361792952021?p=abc") == (
             "teams", "9361792952021",
         )
+        assert parse_meeting_url(
+            "https://teams.cloud.microsoft/l/meetup-join/19%3ameeting_NjM4YjM5%3d%3d%40thread.v2/0"
+        ) == ("teams", "19:meeting_NjM4YjM5==@thread.v2")
+        assert parse_meeting_url("https://gov.teams.microsoft.us/meet/9361792952021?p=abc") == (
+            "teams", "9361792952021",
+        )
 
     def test_google_meet_itself_still_parses(self):
         assert parse_meeting_url("https://meet.google.com/abc-defg-hij") == (

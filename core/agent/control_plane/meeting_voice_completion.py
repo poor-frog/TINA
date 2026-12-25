@@ -686,7 +686,9 @@ def complete(payload: dict, source: dict, redis_url: str, *, chatgpt_plan=False,
             raise HTTPException(504, "Voice retrieval timed out")
         provider_gate = default_provider_gate()
         provider_scope = provider_scope_from_env(env)
-        with provider_gate.slot(provider_scope, PRIORITY_VOICE, timeout=min(remaining, 3.0)):
+        with provider_gate.slot(provider_scope, PRIORITY_VOICE, timeout=min(remaining, 3.0)) as acquired:
+            if not acquired:
+                raise HTTPException(429, "Voice LLM provider is busy or cooling down")
             result = _exec_worker(run_payload, env, timeout=max(0.5, deadline - time.time()))
         if fallback_eligible and (result.returncode or not result.stdout):
             reason = fallback_reason_from_stderr(result.stderr)
@@ -700,7 +702,15 @@ def complete(payload: dict, source: dict, redis_url: str, *, chatgpt_plan=False,
                         "Voice completion external provider failed reason=%s; falling back to Amazon Bedrock",
                         reason,
                     )
-                    result = _exec_worker(payload, dict(base_env), timeout=fallback_remaining)
+                    fallback_scope = provider_scope_from_env(base_env)
+                    with provider_gate.slot(
+                        fallback_scope, PRIORITY_VOICE, timeout=min(fallback_remaining, 3.0)
+                    ) as fallback_acquired:
+                        if not fallback_acquired:
+                            raise HTTPException(429, "Voice LLM fallback provider is busy or cooling down")
+                        result = _exec_worker(
+                            payload, dict(base_env), timeout=max(0.5, deadline - time.time())
+                        )
     except subprocess.TimeoutExpired as exc:
         _log_worker_timings(exc.stderr)
         raise HTTPException(504, "Voice completion timed out") from exc
