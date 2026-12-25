@@ -388,3 +388,9 @@ Call “TINA ơi, ghi quyết định chuyển sang PostgreSQL”. If needed TIN
 A stalled Meet mic evaluation has a five-second caller deadline; local PCM stops and the actual UI operations remain serialized to avoid late unmute races. Server cancellation and heard-prefix receipt do not wait for that browser operation. Unverified mic state prevents new playback until mute is verified.
 
 Task and decision histories retain the initial request and exact current-field input snippets at their bound, so corrections and explicit confirm/cancel stay available. An uncertain task/decision save blocks blind recreation; a definite source conflict instead returns to source clarification. Raw ASR/audio stay unchanged.
+
+## Teams hardening, KWS jitter, and Terminal themes
+
+- **Microsoft Teams thread IDs & voice parity**: Meeting-API, Gateway, Dashboard, and Terminal URL-encode Teams meeting thread IDs across proxy/detail routes, guard live voice polling to voice-capable active meetings while keeping past-meeting voice readback available, and harden Teams join, PCM capture, CSRC channelization, and mic toggle verification.
+- **KWS jitter & TTS warmup resilience**: Local wake-word monitoring (`KWS_MAX_SAMPLE_JUMP_SAMPLES`, default `512` samples / 32 ms @ 16 kHz, bounded `160`–`3200`) tolerates minor AudioWorklet render-quantum jitter without resetting the streaming buffer, and coalesces concurrent per-session TTS profile warmups under `TINA_VOICE_WARM_TTL_SECONDS` (default `3600` s, bounded `15`–`86400` s) without dropping readiness mid-turn while a session holds the speech lock.
+- **Terminal UI Themes**: TINA Terminal supports selectable visual themes (**Default** and **Tết 2027 — Đinh Mùi**) alongside Light/Dark mode via the left-sidebar **Themes** switcher and **Settings → Themes**.

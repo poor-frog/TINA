@@ -28,6 +28,9 @@ are public.
 | `BOT_SPEAKER_CONFIRM_THRESHOLD` | `2` | Consecutive matching STT results required to confirm a segment. `1` lowers latency but reduces LocalAgreement protection against corrections. |
 | `BOT_SPEAKER_MAX_BUFFER_SEC` | `30` | Maximum buffered Google Meet audio before a forced submission. |
 | `BOT_SPEAKER_IDLE_TIMEOUT_SEC` | `15` | Flush/reset timeout after a speaker stops producing audio. |
+| `TINA_VOICE_WARM_TTL_SECONDS` | `3600` | Meeting-API cache TTL (bounded `15`–`86400` seconds) for coalesced per-session TTS voice profile warmups. |
+| `KWS_MAX_SAMPLE_JUMP_SAMPLES` | `512` | Local wake-word (`kws_shadow`) sample-jump tolerance at 16 kHz (`512` = 32 ms, bounded `160`–`3200`) before resetting the acoustic stream on capture jitter. |
+| `LIVEKIT_MAX_ROOMS` | `8` | Compose runtime cap for concurrent LiveKit voice rooms when the LiveKit Agents profile is enabled. |
 
 The STT service is the **GPU workload, deployed separately** from this stack — see
 [Deployment → Transcription](/deployment#transcription-the-separate-gpu-unit). The main stack
