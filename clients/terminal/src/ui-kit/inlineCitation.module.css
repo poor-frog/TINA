@@ -211,16 +211,16 @@
 
 :global(html[data-ui-theme="tet-2027"][data-theme="light"]) .pill:hover,
 :global(html[data-ui-theme="tet-2027"][data-theme="light"]) .pill[aria-expanded="true"] {
-  background: rgba(185, 28, 28, 0.09);
-  border-color: rgba(217, 119, 6, 0.42);
-  color: #991b1b;
+  background: var(--tet-crimson-soft);
+  border-color: color-mix(in srgb, var(--tet-gold) 42%, transparent);
+  color: var(--tet-crimson-deep);
 }
 
 :global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .pill:hover,
 :global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .pill[aria-expanded="true"] {
-  background: rgba(220, 38, 38, 0.22);
-  border-color: rgba(245, 158, 11, 0.44);
-  color: #fde68a;
+  background: var(--tet-crimson-soft);
+  border-color: color-mix(in srgb, var(--tet-gold) 44%, transparent);
+  color: var(--tet-gold-light);
 }
 
 :global(html[data-theme="light"]) .card {
