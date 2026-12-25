@@ -105,7 +105,7 @@ export const tinaAPI = {
   ): Promise<{ meeting: Meeting; segments: TranscriptSegment[]; recordings: RecordingData[] }> {
     const transcriptPath = meetingId
       ? `/api/tina/transcripts/by-id/${encodeURIComponent(meetingId)}`
-      : `/api/tina/transcripts/${platform}/${nativeId}`;
+      : `/api/tina/transcripts/${encodeURIComponent(platform)}/${encodeURIComponent(nativeId)}`;
     const response = await fetch(withBasePath(transcriptPath));
     interface RawSegment {
       revision?: number;
@@ -192,7 +192,7 @@ export const tinaAPI = {
     if (ttlSeconds) params.set("ttl_seconds", String(ttlSeconds));
     const qs = params.toString();
 
-    const response = await fetch(withBasePath(`/api/tina/transcripts/${platform}/${nativeId}/share${qs ? `?${qs}` : ""}`), {
+    const response = await fetch(withBasePath(`/api/tina/transcripts/${encodeURIComponent(platform)}/${encodeURIComponent(nativeId)}/share${qs ? `?${qs}` : ""}`), {
       method: "POST",
     });
     return handleResponse<{ share_id: string; url: string; expires_at: string; expires_in_seconds: number }>(response);
@@ -210,7 +210,7 @@ export const tinaAPI = {
   },
 
   async stopBot(platform: Platform, nativeId: string): Promise<void> {
-    const response = await fetch(withBasePath(`/api/tina/bots/${platform}/${nativeId}`), {
+    const response = await fetch(withBasePath(`/api/tina/bots/${encodeURIComponent(platform)}/${encodeURIComponent(nativeId)}`), {
       method: "DELETE",
     });
     if (!response.ok) {
@@ -227,7 +227,7 @@ export const tinaAPI = {
     nativeId: string,
     config: BotConfigUpdate
   ): Promise<void> {
-    const response = await fetch(withBasePath(`/api/tina/bots/${platform}/${nativeId}/config`), {
+    const response = await fetch(withBasePath(`/api/tina/bots/${encodeURIComponent(platform)}/${encodeURIComponent(nativeId)}/config`), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(config),
@@ -276,7 +276,7 @@ export const tinaAPI = {
       languages?: string[];
     }
   ): Promise<Meeting> {
-    const response = await fetch(withBasePath(`/api/tina/meetings/${platform}/${nativeId}`), {
+    const response = await fetch(withBasePath(`/api/tina/meetings/${encodeURIComponent(platform)}/${encodeURIComponent(nativeId)}`), {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ data }),
@@ -286,7 +286,7 @@ export const tinaAPI = {
   },
 
   async deleteMeeting(platform: Platform, nativeId: string): Promise<void> {
-    const response = await fetch(withBasePath(`/api/tina/meetings/${platform}/${nativeId}`), {
+    const response = await fetch(withBasePath(`/api/tina/meetings/${encodeURIComponent(platform)}/${encodeURIComponent(nativeId)}`), {
       method: "DELETE",
     });
     if (!response.ok) {
@@ -309,7 +309,7 @@ export const tinaAPI = {
     platform: Platform,
     nativeId: string
   ): Promise<{ messages: Array<{ sender: string; text: string; timestamp: number; is_from_bot: boolean }>; meeting_id: number }> {
-    const response = await fetch(withBasePath(`/api/tina/bots/${platform}/${nativeId}/chat`));
+    const response = await fetch(withBasePath(`/api/tina/bots/${encodeURIComponent(platform)}/${encodeURIComponent(nativeId)}/chat`));
     return handleResponse(response);
   },
 

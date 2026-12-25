@@ -308,8 +308,8 @@ export const PLATFORM_CONFIG = {
     textColor: "text-blue-700",
     bgColor: "bg-blue-50",
     icon: "users",
-    pattern: /^\d+$/,
-    placeholder: "123456789",
+    pattern: /^(?:\d{10,15}|19:meeting_[^@%\s/]+@thread\.v2)$/i,
+    placeholder: "123456789012 or 19:meeting_…@thread.v2",
   },
   zoom: {
     name: "Zoom",

@@ -54,7 +54,7 @@ const stateLabel: Record<string, string> = { OFF: 'Đang tắt', LISTENING: 'Đa
   CAPTURING: 'Đang nghe câu hỏi', THINKING: 'Đang tìm câu trả lời', SPEAKING: 'Đang trả lời',
   QUIET: 'Chờ khoảng yên để nghe tiếp', ERROR: 'Đã dừng do lỗi — kiểm tra bot rồi lưu lại cấu hình' };
 
-export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', repliesOnly = false }: { meetingId: string; nativeId?: string; platform?: string; repliesOnly?: boolean }) {
+export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', repliesOnly = false, ended = false }: { meetingId: string; nativeId?: string; platform?: string; repliesOnly?: boolean; ended?: boolean }) {
   const [policy, setPolicy] = useState<Policy>(empty);
   const [runtime, setRuntime] = useState<Runtime>({ state: 'OFF' });
   const [sourceReply, setSourceReply] = useState<string | null>(null);
@@ -79,7 +79,10 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
     setSourceReply(new URLSearchParams(window.location.search).get('voiceSource'));
     dirty.current = false; setLoaded(false); setPolicy(empty); setRuntime({ state: 'OFF' }); setReplies([]); setError(''); setDocuments([]);
     setChatgptPlanIssue(null);
+    let inFlight = false;
     async function refresh() {
+      if (abort.signal.aborted || inFlight) return;
+      inFlight = true;
       try {
         const r = await fetch(base, { cache: 'no-store', signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]) });
         if (!r.ok) throw new Error('Không đọc được cấu hình Voice assistant.');
@@ -91,12 +94,33 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
         expiryTimer = setTimeout(stale, 15000);
         setError(current => current === statusError ? '' : current);
         if (!dirty.current) { setPolicy({ ...value.policy, wake_variants: value.policy.wake_variants || [] }); setVariantInput((value.policy.wake_variants || []).join(', ')); }
-      } catch { if (!abort.signal.aborted) { stale(); setReplies([]); setError(statusError); } }
-      finally { if (!abort.signal.aborted) pollTimer = setTimeout(refresh, 3000); }
+      } catch { if (!abort.signal.aborted) { stale(); setError(statusError); } }
+      finally {
+        inFlight = false;
+        if (!abort.signal.aborted && !ended && !document.hidden) {
+          clearTimeout(pollTimer);
+          pollTimer = setTimeout(refresh, 3000);
+        }
+      }
     }
+    const onVisibility = () => {
+      if (abort.signal.aborted || ended) return;
+      if (document.hidden) {
+        clearTimeout(pollTimer);
+      } else {
+        clearTimeout(pollTimer);
+        void refresh();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     void refresh();
-    return () => { abort.abort(); clearTimeout(pollTimer); clearTimeout(expiryTimer); };
-  }, [base, meetingId]);
+    return () => {
+      abort.abort();
+      clearTimeout(pollTimer);
+      clearTimeout(expiryTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [base, meetingId, ended]);
   useEffect(() => {
     if (!open) return;
     const abort = new AbortController();

@@ -473,7 +473,7 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
 
         </header>
         {dialogMeetingId && ["google_meet", "teams"].includes(platformApiSlug(meetingRecord?.platform, "")) && <div className={transcriptStyles.voiceRepliesDock}>
-          <MeetingVoice meetingId={dialogMeetingId} nativeId={meetingRecord?.native_id} platform={meetingRecord?.platform} repliesOnly />
+          <MeetingVoice meetingId={dialogMeetingId} nativeId={meetingRecord?.native_id} platform={meetingRecord?.platform} ended={durableTerminal || meetingRecord?.status === "past"} repliesOnly />
         </div>}
         <main className={transcriptStyles.body} ref={transcriptScrollRef} onScroll={(event) => {
           const viewport = event.currentTarget;

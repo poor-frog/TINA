@@ -93,6 +93,21 @@ describe("parseMeetingInput", () => {
       const r = parseMeetingInput("938716746473400");
       expect(r?.platform).toBe("teams");
     });
+
+    it("parses teams.cloud.microsoft, gov.teams.microsoft.us, and Base64-padded thread IDs without URIError", () => {
+      const cloud = parseMeetingInput(
+        "https://teams.cloud.microsoft/l/meetup-join/19%3ameeting_NjM4YjM5%3d%3d%40thread.v2/0"
+      );
+      expect(cloud?.platform).toBe("teams");
+      expect(cloud?.meetingId).toBe("19:meeting_NjM4YjM5==@thread.v2");
+
+      const gov = parseMeetingInput("https://gov.teams.microsoft.us/meet/9387167464734?p=abc");
+      expect(gov?.platform).toBe("teams");
+      expect(gov?.meetingId).toBe("9387167464734");
+      expect(gov?.passcode).toBe("abc");
+
+      expect(() => parseMeetingInput("https://teams.microsoft.com/meet/9387167464734?p=100%ZZ")).not.toThrow();
+    });
   });
 
   // v0.10.5 — white-label / enterprise URLs we don't recognize per-vendor

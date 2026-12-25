@@ -76,7 +76,9 @@ export function JoinForm({ onSuccess }: JoinFormProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const cleanMeetingId = meetingId.trim().toLowerCase();
+    // Preserve case on Teams Base64 thread IDs (19:meeting_…@thread.v2) and Jitsi room slugs;
+    // only Google Meet room codes are case-insensitive lowercase.
+    const cleanMeetingId = platform === "google_meet" ? meetingId.trim().toLowerCase() : meetingId.trim();
 
     if (!validateMeetingId(cleanMeetingId)) {
       toast.error("Invalid meeting ID", {
@@ -85,9 +87,10 @@ export function JoinForm({ onSuccess }: JoinFormProps) {
       return;
     }
 
-    if (platform === "teams" && !passcode.trim()) {
+    const isTeamsShortNumeric = platform === "teams" && /^\d{10,15}$/.test(cleanMeetingId);
+    if (isTeamsShortNumeric && !passcode.trim()) {
       toast.error("Passcode required", {
-        description: "Microsoft Teams meetings require a passcode",
+        description: "Microsoft Teams numeric meeting IDs require a passcode",
       });
       return;
     }

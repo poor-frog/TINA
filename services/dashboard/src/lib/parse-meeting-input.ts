@@ -8,6 +8,25 @@ export interface ParsedMeetingInput {
   platformNeeded?: boolean;         // v0.10.5: white-label / enterprise URLs — UI must ask user; default platform here is just a placeholder
 }
 
+const TEAMS_HOST_SUFFIXES = [
+  "teams.microsoft.com",
+  "teams.live.com",
+  "teams.microsoft.us",
+  "teams.cloud.microsoft",
+] as const;
+
+function isTeamsHost(host: string): boolean {
+  return TEAMS_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 // Parse Google Meet, Zoom, or Teams URL/meeting ID
 export function parseMeetingInput(input: string): ParsedMeetingInput | null {
   const trimmed = input.trim();
@@ -27,26 +46,35 @@ export function parseMeetingInput(input: string): ParsedMeetingInput | null {
     return { platform: "google_meet", meetingId: trimmed.toLowerCase() };
   }
 
-  // Microsoft Teams URL patterns
-  // https://teams.microsoft.com/l/meetup-join/...
-  // https://teams.live.com/meet/9387167464734?p=qxJanYOcdjN4d6UlGa
-  const teamsUrlRegex = /(?:https?:\/\/)?(?:teams\.microsoft\.com|teams\.live\.com)\/(?:l\/meetup-join|meet)\/([^\s?#]+)/i;
-  const teamsMatch = trimmed.match(teamsUrlRegex);
-  if (teamsMatch) {
-    // Extract meeting ID and passcode from the URL
-    const meetingPath = teamsMatch[1];
-    // URL decode and extract the meeting thread id
-    const decodedPath = decodeURIComponent(meetingPath);
-    const meetingId = decodedPath.split('/')[0] || decodedPath;
+  // Direct Teams classic thread ID (19:meeting_...@thread.v2)
+  if (/^19:meeting_[^@%\s/]+@thread\.v2$/i.test(trimmed)) {
+    return { platform: "teams", meetingId: trimmed };
+  }
 
-    // Extract passcode from query parameter (p=...)
-    const passcodeMatch = trimmed.match(/[?&]p=([^&]+)/i);
-    const passcode = passcodeMatch ? decodeURIComponent(passcodeMatch[1]) : undefined;
-
-    // Preserve original URL — Teams domains vary (teams.microsoft.com, teams.live.com)
-    // and the bot needs the exact URL to join successfully
-    const originalUrl = trimmed.startsWith('http') ? trimmed : `https://${trimmed}`;
-    return { platform: "teams", meetingId, passcode, originalUrl };
+  // Microsoft Teams URL patterns across all Teams web-client hosts (world-wide, live, GCC/DoD, cloud.microsoft)
+  let parsedUrl: URL | null = null;
+  try {
+    parsedUrl = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+  } catch {
+    parsedUrl = null;
+  }
+  if (parsedUrl && isTeamsHost(parsedUrl.hostname.toLowerCase())) {
+    const decoded = safeDecode(trimmed);
+    const threadMatch = decoded.match(/19:meeting_[^@%\s/]+@thread\.v2/i);
+    const shortMatch = parsedUrl.pathname.match(/\/meet\/([^/?#]+)/i);
+    const passcodeMatch = trimmed.match(/[?&]p=([^&#]+)/i);
+    const passcode = passcodeMatch ? safeDecode(passcodeMatch[1]) : undefined;
+    const originalUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    if (threadMatch) {
+      return { platform: "teams", meetingId: threadMatch[0], passcode, originalUrl };
+    }
+    if (shortMatch) {
+      return { platform: "teams", meetingId: safeDecode(shortMatch[1]), passcode, originalUrl };
+    }
+    const genericId = parsedUrl.pathname.split("/").filter(Boolean).pop();
+    if (genericId) {
+      return { platform: "teams", meetingId: safeDecode(genericId), passcode, originalUrl };
+    }
   }
 
   // Zoom URL patterns
@@ -56,7 +84,7 @@ export function parseMeetingInput(input: string): ParsedMeetingInput | null {
   const zoomMatch = trimmed.match(zoomUrlRegex);
   if (zoomMatch) {
     const passcodeMatch = trimmed.match(/[?&]pwd=([^&]+)/i);
-    const passcode = passcodeMatch ? decodeURIComponent(passcodeMatch[1]) : undefined;
+    const passcode = passcodeMatch ? safeDecode(passcodeMatch[1]) : undefined;
     // Preserve original URL — the API requires meeting_url for zoom/jitsi joins,
     // and the submit path only forwards request.meeting_url when originalUrl is
     // present (mirrors the Teams branch above).
@@ -72,19 +100,6 @@ export function parseMeetingInput(input: string): ParsedMeetingInput | null {
   // Teams meeting ID (longer numeric strings)
   if (/^\d{12,}$/.test(trimmed)) {
     return { platform: "teams", meetingId: trimmed };
-  }
-
-  // Generic Teams detection - contains teams.microsoft.com
-  if (trimmed.toLowerCase().includes('teams.microsoft.com') || trimmed.toLowerCase().includes('teams.live.com')) {
-    // Try to extract any usable ID
-    const genericId = trimmed.replace(/^https?:\/\//, '').split('/').pop()?.split('?')[0];
-    if (genericId) {
-      // Also try to extract passcode from query string
-      const passcodeMatch = trimmed.match(/[?&]p=([^&]+)/i);
-      const passcode = passcodeMatch ? decodeURIComponent(passcodeMatch[1]) : undefined;
-      const originalUrl = trimmed.startsWith('http') ? trimmed : `https://${trimmed}`;
-      return { platform: "teams", meetingId: genericId, passcode, originalUrl };
-    }
   }
 
   // v0.10.5 — URL looks like a meeting link but vendor isn't recognized

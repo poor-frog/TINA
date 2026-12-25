@@ -1350,8 +1350,16 @@ export function MeetingDetailView({
   // Strictly single-flight + single-timer: focus/transcript events cancel any pending timer and
   // coalesce while a request is in flight, and polling pauses while the tab is hidden so live
   // meetings never fork multiple 3s loops or trip edge/gateway rate limits.
+  const meetingPlatform = m?.platform ?? "";
+  const voiceCapablePlatform = meetingPlatform ? ["google_meet", "teams"].includes(platformApiSlug(meetingPlatform, "")) : false;
   useEffect(() => {
     if (!resolvedId || !/^[1-9]\d*$/.test(resolvedId)) return;
+    if (isLive && meetingPlatform && !voiceCapablePlatform) {
+      setVoiceSnapshot(null);
+      setVoiceReplies([]);
+      setChatgptPlanIssue(null);
+      return;
+    }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let inFlight = false;
@@ -1457,7 +1465,7 @@ export function MeetingDetailView({
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("tina:transcript-corrected", onCorrected);
     };
-  }, [resolvedId, isLive]);
+  }, [resolvedId, isLive, meetingPlatform, voiceCapablePlatform]);
 
   // ── Real-time Live Assist / Final Meeting State ──
   const liveAssistMeetingId = m && (phase === "live" || phase === "post") ? String(m.id) : "";

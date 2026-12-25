@@ -117,9 +117,10 @@ export function JoinModal() {
     }
 
     const finalPasscode = parsedInput.passcode || passcode.trim() || undefined;
-    if (effectivePlatform === "teams" && !finalPasscode) {
+    const isTeamsShortNumeric = effectivePlatform === "teams" && /^\d{10,15}$/.test(parsedInput.meetingId || "");
+    if (isTeamsShortNumeric && !finalPasscode) {
       toast.error("Passcode required", {
-        description: "Microsoft Teams meetings require a passcode",
+        description: "Microsoft Teams numeric meeting IDs require a passcode",
       });
       return;
     }
