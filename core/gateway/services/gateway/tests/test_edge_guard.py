@@ -528,7 +528,7 @@ class TestBothLayers:
         self,
     ) -> None:
         """A valid-key burst → per-user 429 (rate_limiter, ``Retry-After: 1``); a keyless
-        flood from one IP → per-IP 429 (guard, no ``Retry-After``). Neither shadows the other.
+        flood from one IP → per-IP 429 (guard, window ``Retry-After: 60``). Neither shadows the other.
 
         Uses XFF IPs unique to this test (10.0.0.50/10.0.0.51): guard's
         ``RateLimitManager`` is a process-wide singleton, so the in-memory
@@ -553,10 +553,10 @@ class TestBothLayers:
                 headers={"x-api-key": VALID_KEY, "X-Forwarded-For": "10.0.0.50"},
             )
             assert resp.status_code == 429
-            # Retry-After: 1 is the per-user limiter's signature (app.py:154); guard's 429 has none.
+            # Retry-After: 1 is the per-user limiter's signature (app.py:154); guard uses its 60s window.
             assert resp.headers.get("retry-after") == "1"
 
-            # Per-IP path: keyless flood from a distinct IP → guard 429 (no Retry-After).
+            # Per-IP path: keyless flood from a distinct IP → guard 429 (window Retry-After: 60).
             for _ in range(4):
                 resp = await ac.get("/bots", headers={"X-Forwarded-For": "10.0.0.51"})
                 assert (
@@ -565,5 +565,5 @@ class TestBothLayers:
             resp = await ac.get("/bots", headers={"X-Forwarded-For": "10.0.0.51"})
             assert resp.status_code == 429  # guard per-IP 429
             assert (
-                resp.headers.get("retry-after") is None
-            )  # guard's 429, not the limiter's
+                resp.headers.get("retry-after") != "1"
+            )  # guard's 429 (60s window), not the per-user limiter's

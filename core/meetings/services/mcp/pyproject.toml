@@ -13,6 +13,9 @@ dependencies = [
     # a range would accept could rename one. The boot also asserts both are present and names the
     # missing one (`tool_errors.require_library_seam`); the pin is what makes that assertion rare.
     "fastapi-mcp==0.4.0",
+    # fastapi-mcp==0.4.0 passes 2 positional args to mcp.server.Server(name, version),
+    # which broke in mcp 2.x; floor at >=1.30.0 for security advisories while holding <2.
+    "mcp>=1.30.0,<2",
     # Transport to the gateway (BSD-3).
     "httpx>=0.27,<1",
     "pydantic>=2,<3",
