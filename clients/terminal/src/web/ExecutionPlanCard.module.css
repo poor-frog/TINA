@@ -618,6 +618,32 @@
   outline-color: #0f4c40;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .leadMarkLive,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .row[data-status="done"] .nodeDot,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .row[data-status="running"] .nodeDot {
+  color: #b91c1c;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .streaming .cmdBadge,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .rosterChip[data-status="done"],
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .rosterChip[data-status="running"] {
+  background: rgba(185, 28, 28, 0.09);
+  border-color: rgba(217, 119, 6, 0.36);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .streaming .drawer {
+  border-left-color: rgba(217, 119, 6, 0.44);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .streaming .cmdBadge,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .rosterChip[data-status="done"],
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .rosterChip[data-status="running"] {
+  background: rgba(220, 38, 38, 0.22);
+  border-color: rgba(245, 158, 11, 0.38);
+  color: #fde68a;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .trigger,
   .chevron,

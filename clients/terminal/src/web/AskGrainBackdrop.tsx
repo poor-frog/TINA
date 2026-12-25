@@ -31,6 +31,18 @@ const LIGHT_PRESET: PalettePreset = {
   noise: 0.14,
 };
 
+const TET_DARK_PRESET: PalettePreset = {
+  colorBack: "#160e0d",
+  colors: ["#3e1614", "#6b1b18", "#573212", "#261311"],
+  noise: 0.2,
+};
+
+const TET_LIGHT_PRESET: PalettePreset = {
+  colorBack: "#faf7f2",
+  colors: ["#f6e1c6", "#fde2dc", "#f3d4b4", "#fbf3e6"],
+  noise: 0.12,
+};
+
 const SOFTNESS = 0.65;
 const INTENSITY = 0.35;
 const MAX_PIXEL_COUNT = 1280 * 720 * 2;
@@ -38,6 +50,11 @@ const MAX_PIXEL_COUNT = 1280 * 720 * 2;
 function readIsLightTheme(): boolean {
   if (typeof document === "undefined") return false;
   return document.documentElement.getAttribute("data-theme") === "light";
+}
+
+function readIsTetTheme(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement.getAttribute("data-ui-theme") === "tet-2027";
 }
 
 function readReducedMotion(): boolean {
@@ -72,17 +89,25 @@ class ShaderErrorBoundary extends Component<{ fallback: ReactNode; children: Rea
 export function AskGrainBackdrop({ mode, active = false }: AskGrainBackdropProps) {
   const [ShaderComponent, setShaderComponent] = useState<ComponentType<GrainGradientProps> | null>(null);
   const [isLight, setIsLight] = useState<boolean>(readIsLightTheme);
+  const [isTet, setIsTet] = useState<boolean>(readIsTetTheme);
   const [reducedMotion, setReducedMotion] = useState<boolean>(readReducedMotion);
   const [pageVisible, setPageVisible] = useState<boolean>(
     () => typeof document === "undefined" || document.visibilityState !== "hidden",
   );
 
-  // Sync with html[data-theme="light"] mutations (matches KnowledgeGraphCanvas & LucianVoiceOrb).
+  // Sync with html[data-theme] and html[data-ui-theme] mutations.
   useEffect(() => {
     setIsLight(readIsLightTheme());
+    setIsTet(readIsTetTheme());
     if (typeof MutationObserver === "undefined") return;
-    const obs = new MutationObserver(() => setIsLight(readIsLightTheme()));
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    const obs = new MutationObserver(() => {
+      setIsLight(readIsLightTheme());
+      setIsTet(readIsTetTheme());
+    });
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-ui-theme"],
+    });
     return () => obs.disconnect();
   }, []);
 
@@ -120,7 +145,9 @@ export function AskGrainBackdrop({ mode, active = false }: AskGrainBackdropProps
 
   if (mode === "quiet") return null;
 
-  const preset = isLight ? LIGHT_PRESET : DARK_PRESET;
+  const preset = isTet
+    ? isLight ? TET_LIGHT_PRESET : TET_DARK_PRESET
+    : isLight ? LIGHT_PRESET : DARK_PRESET;
   const speed = reducedMotion || !pageVisible ? 0 : active ? 1.05 : 0.54;
   const fallback = <div className={styles.fallback} data-testid="ask-grain-fallback" />;
 

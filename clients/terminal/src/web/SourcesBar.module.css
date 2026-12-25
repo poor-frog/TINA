@@ -270,6 +270,16 @@
   color: var(--tw-text, #111827);
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web) .trigger:hover {
+  background: rgba(185, 28, 28, 0.08);
+  border-color: rgba(217, 119, 6, 0.42);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web) .trigger:hover {
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
 :global(html[data-theme="light"] .tina-web) .hostDot {
   box-shadow: 0 0 0 1.5px #ffffff;
 }

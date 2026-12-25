@@ -241,6 +241,24 @@
   outline-color: #0f4c40;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .iconWrap,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .countPill,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .rankNext {
+  background: rgba(185, 28, 28, 0.1);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .countdown {
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .iconWrap,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .countPill,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .rankNext {
+  background: rgba(220, 38, 38, 0.24);
+  color: #fde68a;
+}
+
 @media (max-width: 640px) {
   .row {
     flex-wrap: wrap;

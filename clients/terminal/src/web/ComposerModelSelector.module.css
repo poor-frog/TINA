@@ -311,6 +311,44 @@
   color: #0f4c40;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .trigger:hover:not(:disabled),
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .triggerOpen {
+  border-color: rgba(217, 119, 6, 0.44);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .trigger:focus-visible,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .option:focus-visible,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .footerBtn:focus-visible {
+  outline-color: #d97706;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .menu {
+  background: #fffdf9;
+  border-color: #d4c0a4;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .optionSelected {
+  background: rgba(185, 28, 28, 0.1);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .loadingTag {
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .triggerOpen {
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .optionSelected {
+  background: rgba(220, 38, 38, 0.22);
+  color: #fde68a;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .loadingTag {
+  color: #fde68a;
+}
+
 :global(html[data-theme="light"]) .optionSelected .optionHint {
   color: #334155;
 }

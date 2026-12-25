@@ -209,6 +209,20 @@
   color: var(--tw-text, var(--t1));
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .pill:hover,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .pill[aria-expanded="true"] {
+  background: rgba(185, 28, 28, 0.09);
+  border-color: rgba(217, 119, 6, 0.42);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .pill:hover,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .pill[aria-expanded="true"] {
+  background: rgba(220, 38, 38, 0.22);
+  border-color: rgba(245, 158, 11, 0.44);
+  color: #fde68a;
+}
+
 :global(html[data-theme="light"]) .card {
   background: var(--tw-bg, var(--bg));
   border-color: var(--tw-line-strong, var(--line));

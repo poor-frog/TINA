@@ -220,6 +220,26 @@
   --sel-menu-accent: #146353;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .webContent {
+  --sel-menu-bg: #fffdf9;
+  --sel-menu-hover: #f3ece0;
+  --sel-menu-ink: #1f1412;
+  --sel-menu-muted: #6c5750;
+  --sel-menu-line: #e6dac8;
+  --sel-menu-accent: #b91c1c;
+  font-family: var(--tw-font-body, "Be Vietnam Pro", "Inter", system-ui, sans-serif);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .webContent {
+  --sel-menu-bg: #1f1412;
+  --sel-menu-hover: #2c1c18;
+  --sel-menu-ink: #faf5ee;
+  --sel-menu-muted: #b8a395;
+  --sel-menu-line: #392622;
+  --sel-menu-accent: #fbbf24;
+  font-family: var(--tw-font-body, "Be Vietnam Pro", "Inter", system-ui, sans-serif);
+}
+
 .content[data-side="top"] {
   --menu-y: 6px;
 }

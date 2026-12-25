@@ -646,6 +646,34 @@
   color: #0f5a4b;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .card {
+  border-color: rgba(217, 119, 6, 0.32);
+  background: rgba(217, 119, 6, 0.06);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .commitDot,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .diffBtnActive,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .openBtn,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .diffModeBtnActive {
+  background: rgba(185, 28, 28, 0.1);
+  border-color: rgba(217, 119, 6, 0.34);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .card {
+  border-color: rgba(245, 158, 11, 0.28);
+  background: rgba(220, 38, 38, 0.1);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .commitDot,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .diffBtnActive,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .openBtn,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .diffModeBtnActive {
+  background: rgba(220, 38, 38, 0.24);
+  border-color: rgba(245, 158, 11, 0.36);
+  color: #fde68a;
+}
+
 :global(html[data-theme="light"]) .diffStatAdd {
   color: #047857;
 }

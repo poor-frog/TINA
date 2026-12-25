@@ -356,6 +356,31 @@
   border-color: rgba(23, 107, 91, 0.45);
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .trigger:hover,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .trigger[aria-expanded="true"] {
+  background: rgba(185, 28, 28, 0.08);
+  border-color: rgba(217, 119, 6, 0.4);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .popover {
+  background: #fffdf9;
+  border-color: #d4c0a4;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .cachePill,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .freshBtn {
+  background: rgba(185, 28, 28, 0.1);
+  border-color: rgba(217, 119, 6, 0.36);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .cachePill,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .freshBtn {
+  background: rgba(220, 38, 38, 0.22);
+  border-color: rgba(245, 158, 11, 0.38);
+  color: #fde68a;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .trigger,
   .ringFill,

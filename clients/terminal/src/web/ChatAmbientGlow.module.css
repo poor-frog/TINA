@@ -260,6 +260,27 @@
   --cag-opacity: 1;
 }
 
+/* ── Tết Đinh Mùi 2027 warm Crimson × Antique Gold × Peach Blossom aura ───── */
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .glow {
+  --cag-mint: #d97706;
+  --cag-indigo: #b91c1c;
+  --cag-blue: #fb7185;
+  --cag-stop-mint: 22%;
+  --cag-stop-indigo: 16%;
+  --cag-stop-blue: 18%;
+  --cag-stop-mid: 9%;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .glow {
+  --cag-mint: #f59e0b;
+  --cag-indigo: #dc2626;
+  --cag-blue: #e11d48;
+  --cag-stop-mint: 26%;
+  --cag-stop-indigo: 24%;
+  --cag-stop-blue: 18%;
+  --cag-stop-mid: 10%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .glow {
     transition: none;

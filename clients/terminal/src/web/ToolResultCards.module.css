@@ -185,6 +185,38 @@
   --gc-chart-violet: #7c3aed;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .card,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .suggestionBar {
+  --gc-bg: #fffdf9;
+  --gc-header-bg: #f8f1e6;
+  --gc-footer-bg: #faf4ea;
+  --gc-accent: #991b1b;
+  --gc-accent-strong: #b91c1c;
+  --gc-accent-ink: #fffdf9;
+  --gc-accent-soft: rgba(185, 28, 28, 0.09);
+  --gc-accent-hover: rgba(185, 28, 28, 0.16);
+  --gc-accent-border: rgba(217, 119, 6, 0.34);
+  --gc-mark-bg: rgba(217, 119, 6, 0.16);
+  --gc-mark-fg: #991b1b;
+  --gc-chart-mint: #b91c1c;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .card,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .suggestionBar {
+  --gc-bg: #1f1412;
+  --gc-header-bg: #271916;
+  --gc-footer-bg: #231614;
+  --gc-accent: #fbbf24;
+  --gc-accent-strong: #dc2626;
+  --gc-accent-ink: #fffdf9;
+  --gc-accent-soft: rgba(220, 38, 38, 0.2);
+  --gc-accent-hover: rgba(245, 158, 11, 0.22);
+  --gc-accent-border: rgba(245, 158, 11, 0.36);
+  --gc-mark-bg: rgba(245, 158, 11, 0.22);
+  --gc-mark-fg: #fde68a;
+  --gc-chart-mint: #fbbf24;
+}
+
 /* ── Base Card Shell ──────────────────────────────────────────────────────── */
 .card {
   position: relative;

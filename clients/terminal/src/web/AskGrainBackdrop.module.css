@@ -55,6 +55,24 @@
     radial-gradient(circle at 100% 100%, rgba(219, 231, 248, 0.52) 0%, transparent 48%);
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .fallback {
+  background-color: #160e0d;
+  background-image:
+    radial-gradient(circle at 0% 0%, rgba(185, 28, 28, 0.34) 0%, transparent 48%),
+    radial-gradient(circle at 100% 0%, rgba(217, 119, 6, 0.28) 0%, transparent 46%),
+    radial-gradient(circle at 0% 100%, rgba(153, 27, 27, 0.36) 0%, transparent 50%),
+    radial-gradient(circle at 100% 100%, rgba(245, 158, 11, 0.22) 0%, transparent 48%);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .fallback {
+  background-color: #faf7f2;
+  background-image:
+    radial-gradient(circle at 0% 0%, rgba(251, 191, 36, 0.32) 0%, transparent 48%),
+    radial-gradient(circle at 100% 0%, rgba(251, 113, 133, 0.26) 0%, transparent 48%),
+    radial-gradient(circle at 0% 100%, rgba(217, 119, 6, 0.24) 0%, transparent 50%),
+    radial-gradient(circle at 100% 100%, rgba(253, 230, 138, 0.36) 0%, transparent 48%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .root {
     transition: none;

@@ -212,6 +212,34 @@
   outline-color: #0f4c40;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .wrap {
+  border-color: rgba(217, 119, 6, 0.32);
+  background: rgba(217, 119, 6, 0.07);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .toggle {
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .idx,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .sendNowBtn {
+  border-color: rgba(217, 119, 6, 0.34);
+  background: rgba(185, 28, 28, 0.1);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .wrap {
+  border-color: rgba(245, 158, 11, 0.3);
+  background: rgba(220, 38, 38, 0.12);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .idx,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .sendNowBtn {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(220, 38, 38, 0.24);
+  color: #fde68a;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chevron,
   .sendNowBtn {
