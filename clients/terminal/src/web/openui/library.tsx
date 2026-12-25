@@ -633,6 +633,7 @@ function DataTableView({
     const csv = dataTableToCsv(columns, filtered);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
+    const revokeObjectURL = typeof URL.revokeObjectURL === "function" ? URL.revokeObjectURL.bind(URL) : null;
     let a: HTMLAnchorElement | null = null;
     try {
       a = document.createElement("a");
@@ -645,20 +646,20 @@ function DataTableView({
       /* ignore browser download refusal */
     } finally {
       a?.remove();
-      if (typeof window !== "undefined") {
-        window.setTimeout(() => {
-          try {
-            URL.revokeObjectURL(url);
-          } catch {
-            /* ignore */
-          }
-        }, 1500);
-      } else {
+      let revoked = false;
+      const revoke = () => {
+        if (revoked) return;
+        revoked = true;
         try {
-          URL.revokeObjectURL(url);
+          revokeObjectURL?.(url);
         } catch {
           /* ignore */
         }
+      };
+      if (typeof window !== "undefined") {
+        window.setTimeout(revoke, 1500);
+      } else {
+        revoke();
       }
     }
   };

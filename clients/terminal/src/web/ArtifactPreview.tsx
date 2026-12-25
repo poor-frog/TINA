@@ -706,6 +706,7 @@ export function ArtifactPane({
     if (typeof document === "undefined" || typeof URL === "undefined") return;
     const blob = new Blob([openuiToMarkdown(effectiveContent)], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
+    const revokeObjectURL = typeof URL.revokeObjectURL === "function" ? URL.revokeObjectURL.bind(URL) : null;
     const a = document.createElement("a");
     a.href = url;
     a.download = artifactFilename(effectiveTitle);
@@ -713,10 +714,17 @@ export function ArtifactPane({
     a.click();
     a.remove();
     // Defer revoking so Safari/WebKit download managers finish reading the Blob before cleanup.
+    // Bind revokeObjectURL at download time and guard idempotently so deferred timers never cross-talk.
+    let revoked = false;
+    const revoke = () => {
+      if (revoked) return;
+      revoked = true;
+      revokeObjectURL?.(url);
+    };
     if (typeof window !== "undefined") {
-      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      window.setTimeout(revoke, 1500);
     } else {
-      URL.revokeObjectURL(url);
+      revoke();
     }
   }, [effectiveContent, effectiveTitle]);
 

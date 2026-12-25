@@ -6,6 +6,7 @@ describe("EmailNotificationsCard", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("loads current settings and toggles mail_minutes via PUT /api/person-settings", async () => {

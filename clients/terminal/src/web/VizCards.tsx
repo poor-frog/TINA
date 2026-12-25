@@ -672,6 +672,7 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
     const csv = tableToCsv(filteredPayload);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
+    const revokeObjectURL = typeof URL.revokeObjectURL === "function" ? URL.revokeObjectURL.bind(URL) : null;
     let link: HTMLAnchorElement | null = null;
     try {
       link = document.createElement("a");
@@ -684,13 +685,17 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
       /* ignore browser download refusal */
     } finally {
       link?.remove();
-      window.setTimeout(() => {
+      let revoked = false;
+      const revoke = () => {
+        if (revoked) return;
+        revoked = true;
         try {
-          URL.revokeObjectURL(url);
+          revokeObjectURL?.(url);
         } catch {
           /* ignore */
         }
-      }, 1500);
+      };
+      window.setTimeout(revoke, 1500);
     }
   };
 

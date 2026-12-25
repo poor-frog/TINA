@@ -9,6 +9,7 @@ import {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("PostMeetingDraft document filtering and labels", () => {
