@@ -513,6 +513,7 @@ function FactReviewRow({
   const errorId = useId();
 
   useEffect(() => {
+    if (current.revision === base.revision && current.text === base.text) return;
     if (text === base.text) {
       setBase(current);
       setText(current.text);

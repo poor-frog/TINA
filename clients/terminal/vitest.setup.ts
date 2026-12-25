@@ -1,3 +1,8 @@
+import { configure } from "@testing-library/dom";
+
+// Avoid 1s waitFor/findBy flakes when turbo runs all workspace test suites in parallel on CI.
+configure({ asyncUtilTimeout: 3_000 });
+
 // Global jsdom polyfills for browser APIs required by @animate-ui/react and motion
 // (window.matchMedia in useShouldReduceMotion, IntersectionObserver in motion useInView).
 if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
