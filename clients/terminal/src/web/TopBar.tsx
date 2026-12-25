@@ -6,6 +6,7 @@ import { WebIcon } from "./Icons";
 import { LucianCaptureSplitButton } from "./lucian/LucianCaptureSplitButton";
 import { LucianDynamicIsland } from "./lucian/LucianDynamicIsland";
 import { LucianCaptureModal, type CaptureModalMode } from "./lucian/LucianCaptureModal";
+import { TetHeaderLanterns } from "./tet/TetDecorations";
 import type { MeetingMock } from "../surfaces/meetingModel";
 
 export type { CaptureModalMode };
@@ -72,6 +73,7 @@ export function WebTopBar({
         </div>
 
         <div className="tina-web-topbar-right">
+          <TetHeaderLanterns variant="app" />
           <button
             type="button"
             className="tina-web-mobile-search"

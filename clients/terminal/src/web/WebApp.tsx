@@ -54,6 +54,7 @@ import { WebSidebar, type SidebarWorkspaceItem, type WebNavView } from "./Sideba
 import { buildWorkspaceCatalog } from "./tasksViewHelpers";
 import { listSharedMemberships, readActiveSet, readAttachedWorkspaces } from "../surfaces/workspaceApi";
 import { WebTopBar, type CaptureModalMode } from "./TopBar";
+import { TetPetalsLayer } from "./tet/TetDecorations";
 import { WebGlobalSearch } from "./GlobalSearch";
 import { ExtensionDownloadModal, triggerExtensionDownload } from "./ExtensionDownloadModal";
 import { LucianAccountMenu, type AccountMenuRequest } from "./lucian/LucianAccountMenu";
@@ -271,6 +272,20 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     if (typeof window !== "undefined") {
       const target = "/?nav=settings&settingsWorkspace=personal&settingsSection=models";
       try { window.history.pushState({}, "", target); } catch { /* noop */ }
+    }
+  }, []);
+
+  const openThemeSettings = useCallback(() => {
+    setView("settings");
+    setActiveMeetingId(null);
+    setSidebarCollapsed(true);
+    setAccountMenu(null);
+    if (typeof window !== "undefined") {
+      const target = "/?nav=settings&settingsWorkspace=personal&settingsSection=themes";
+      try {
+        window.history.pushState({}, "", target);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      } catch { /* noop */ }
     }
   }, []);
 
@@ -492,6 +507,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
       <TinaCopilotProvider enabled={!meetOnly}>
       <TinaShellUiStateSync state={meetOnly ? null : shellUiState} />
       <div className="tina-web">
+        <TetPetalsLayer />
         <div className="tina-web-shell">
           <WebSidebar
             active={view}
@@ -510,6 +526,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
             onOpenSearch={() => setSearchOpen(true)}
             onNavigate={navigate}
             onOpenKnowledgeWorkspace={openKnowledgeWorkspace}
+            onOpenThemeSettings={openThemeSettings}
             accountMenuTrigger={accountMenuTrigger("sidebar")}
             onCloseMobile={() => setMobileNavOpen(false)}
           />

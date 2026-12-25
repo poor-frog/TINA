@@ -4,6 +4,8 @@
  *  real EN/VI navigation links, and a giant TINA mark popping in along the bottom edge. */
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { MotionLink } from "./MotionLink";
+import { useUiTheme } from "../app/theme";
+import { TetBrandLogo } from "./tet/TetIcons";
 import { LANDING_COPY, type LandingLang } from "./landingCopy";
 import { TINA_ICON_BUBBLE_PATH, TINA_ICON_STEM_PATH, TINA_WORDMARK_LETTERS } from "./tinaFooterMark";
 import "./tinaFooter.css";
@@ -37,6 +39,7 @@ export function TinaFooter({
   onSwitchLang,
 }: TinaFooterProps) {
   const copy = LANDING_COPY[lang];
+  const [uiTheme] = useUiTheme();
   const footerRef = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(false);
 
@@ -161,8 +164,12 @@ export function TinaFooter({
             aria-label="TINA home"
           >
             <span className="cmf__brand-badge" aria-hidden="true">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/tina-logo.svg" alt="" width={44} height={44} draggable={false} />
+              {uiTheme === "tet-2027" ? (
+                <TetBrandLogo size={44} />
+              ) : (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img src="/tina-logo.svg" alt="" width={44} height={44} draggable={false} />
+              )}
             </span>
             <span className="cmf__brand-name">TINA</span>
           </a>
