@@ -321,7 +321,7 @@ jobs:
               if ! aws ecr describe-images --repository-name "$base_repo" --image-ids "imageDigest=${base_digest}" >/dev/null 2>&1; then
                 fallback_digest="$(
                   aws ecr describe-images --repository-name "$base_repo" --filter tagStatus=TAGGED --output json |
-                    python3 -c 'import json,sys; imgs=json.load(sys.stdin).get("imageDetails",[]); pool=[i for i in imgs if any(t.startswith("main-") for t in (i.get("imageTags") or []))] or imgs; pool.sort(key=lambda i: str(i.get("imagePushedAt") or "")); print(pool[-1]["imageDigest"] if pool else "")'
+                    python3 -c 'from datetime import datetime; import json,sys; ts=lambda v: float(v) if isinstance(v,(int,float)) else datetime.fromisoformat(str(v).replace("Z","+00:00")).timestamp() if v else 0.0; imgs=[i for i in json.load(sys.stdin).get("imageDetails",[]) if not i.get("artifactMediaType")]; pool=[i for i in imgs if any(t.startswith("main-") for t in (i.get("imageTags") or []))] or imgs; pool.sort(key=lambda i: ts(i.get("imagePushedAt"))); print(pool[-1]["imageDigest"] if pool else "")'
                 )"
                 if [[ ! "$fallback_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
                   echo "::error::Pinned base ${base_repo}@${base_digest} was not found in ECR and no tagged fallback image exists."
