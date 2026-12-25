@@ -151,8 +151,19 @@ def test_two_host_sessions_racing_one_wake_upload_only_winning_audio():
         monitors = [Monitor(), Monitor()]
         instances = []
         try:
+            def forward(request: httpx.Request) -> httpx.Response:
+                # Starlette's TestClient prefers httpx2 when installed transitively (e.g. via huggingface-hub>=2),
+                # so adapt httpx.Request through server.request() instead of passing it straight to server.send().
+                resp = server.request(
+                    request.method,
+                    str(request.url),
+                    headers=dict(request.headers),
+                    content=request.content,
+                )
+                return httpx.Response(resp.status_code, headers=dict(resp.headers), content=resp.content)
+
             for key, monitor in zip(['participant', 'second'], monitors):
-                transport = httpx.MockTransport(server.send)
+                transport = httpx.MockTransport(forward)
                 client = RoomClient('http://127.0.0.1', key, http=httpx.Client(transport=transport))
                 client.epoch = monitor.value['epoch'] = app.state.coordinator.epoch
                 instances.append(session(client, monitor))

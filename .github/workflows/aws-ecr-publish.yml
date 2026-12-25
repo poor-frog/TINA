@@ -104,7 +104,7 @@ jobs:
                   "dockerfile": "core/agent/worker/Dockerfile",
                   "build_args": "",
                   "paths": ("core/agent/", "packages/", "behavior/"),
-                  "smoke_cmd": "python -B -c 'import boto3, worker.workspace_sync, worker.workspace_stream, llm.workspace_mcp; from llm.registry import HARNESS_RUNNERS; assert set(HARNESS_RUNNERS) == {\"claude-code\", \"unified\"}'",
+                  "smoke_cmd": "python -B -c 'import boto3, worker.workspace_sync, worker.workspace_stream, llm.workspace_mcp; from llm.registry import HARNESS_RUNNERS; assert set(HARNESS_RUNNERS) == {\"claude-code\", \"unified\", \"strands\"}'",
               },
               "agent-reach": {
                   "name": "agent-reach",
@@ -312,6 +312,25 @@ jobs:
           while IFS= read -r line; do
             line="${line//\$\{ECR_REGISTRY\}/$ECR_REGISTRY}"
             line="${line//\$\{TAG\}/$TAG}"
+            if [[ "$line" == *"=${ECR_REGISTRY}/"*"@sha256:"* ]]; then
+              arg_name="${line%%=*}"
+              arg_val="${line#*=}"
+              base_ref="${arg_val#"${ECR_REGISTRY}/"}"
+              base_repo="${base_ref%@sha256:*}"
+              base_digest="sha256:${base_ref#*@sha256:}"
+              if ! aws ecr describe-images --repository-name "$base_repo" --image-ids "imageDigest=${base_digest}" >/dev/null 2>&1; then
+                fallback_digest="$(
+                  aws ecr describe-images --repository-name "$base_repo" --filter tagStatus=TAGGED --output json |
+                    python3 -c 'from datetime import datetime; import json,sys; ts=lambda v: float(v) if isinstance(v,(int,float)) else datetime.fromisoformat(str(v).replace("Z","+00:00")).timestamp() if v else 0.0; imgs=[i for i in json.load(sys.stdin).get("imageDetails",[]) if not i.get("artifactMediaType")]; pool=[i for i in imgs if any(t.startswith("main-") for t in (i.get("imageTags") or []))] or imgs; pool.sort(key=lambda i: ts(i.get("imagePushedAt"))); print(pool[-1]["imageDigest"] if pool else "")'
+                )"
+                if [[ ! "$fallback_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+                  echo "::error::Pinned base ${base_repo}@${base_digest} was not found in ECR and no tagged fallback image exists."
+                  exit 1
+                fi
+                echo "::warning::Pinned base ${base_repo}@${base_digest} no longer exists in ECR; falling back to latest live ${base_repo}@${fallback_digest}."
+                line="${arg_name}=${ECR_REGISTRY}/${base_repo}@${fallback_digest}"
+              fi
+            fi
             [[ -n "$line" ]] && args+=(--build-arg "$line")
           done <<< "$BUILD_ARGS"
 

@@ -19,6 +19,7 @@ function Review({ item, meetingId, verified, onRefresh }: { item: FactItem; meet
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
+    if (current.revision === base.revision && current.text === base.text) return;
     if (text === base.text) { setBase(current); setText(current.text); }
   // A dirty draft retains its original revision and becomes a visible conflict instead of being replaced.
   // eslint-disable-next-line react-hooks/exhaustive-deps
