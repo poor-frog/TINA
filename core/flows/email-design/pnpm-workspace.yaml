@@ -2,3 +2,8 @@ packages:
   - "."
 allowBuilds:
   esbuild: true
+overrides:
+  "engine.io@<6.6.13": ">=6.6.13"
+  "ws@>=8.0.0 <8.23.0": ">=8.23.0"
+  "minimatch@>=11.0.6 <=11.0.9": ">=11.0.10"
+  "domutils@<=4.0.2": ">=4.0.3"
