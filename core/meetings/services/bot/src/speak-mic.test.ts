@@ -358,7 +358,119 @@ test('Teams microphone control handles #microphone-button, data-tid toggle-mute,
       assert.equal(decoyClicks, 0);
       assert.equal(on, false);
     }
+
+    // 6. Teams handles "Turn on mic"/"Turn off mic", skips 0x0 hidden direct button, and traverses same-origin iframes
+    {
+      let on = false, clicks = 0, hiddenClicks = 0, spoken = 0;
+      const hiddenPrejoin = {
+        disabled: false,
+        getBoundingClientRect: () => ({ width: 0, height: 0 }),
+        getAttribute: (name: string) => (name === 'aria-label' ? 'Unmute mic' : null),
+        click() { hiddenClicks++; },
+      };
+      const iframeMic = {
+        disabled: false,
+        getBoundingClientRect: () => ({ width: 40, height: 40 }),
+        getAttribute(name: string) { return name === 'aria-label' ? (on ? 'Turn off mic' : 'Turn on mic') : null; },
+        click() { clicks++; on = !on; },
+      };
+      const iframeDoc = {
+        querySelectorAll: (sel?: string) => (sel === '#microphone-button' || sel === '[role="button"],button,[role="switch"],[role="checkbox"]' ? [iframeMic] : []),
+      };
+      (globalThis as any).document = {
+        querySelectorAll: (sel?: string) => {
+          if (sel === 'iframe') return [{ contentDocument: iframeDoc }];
+          if (sel === '#microphone-button') return [hiddenPrejoin];
+          return [];
+        },
+      };
+      const page = { async evaluate(fn: any, arg: any) { return fn(arg); } };
+      const controller = createSpeakController(page as any, { platform: 'teams', voiceAgentEnabled: true } as any,
+        () => ({ async speak() { assert(on); spoken++; return 'completed'; }, stop() {} }));
+      assert.equal(await controller.speak('Hello Teams iframe'), 'completed');
+      assert.equal(spoken, 1);
+      assert.equal(clicks, 2);
+      assert.equal(hiddenClicks, 0);
+      assert.equal(on, false);
+    }
+
+    // 7. Google Meet Vietnamese self-mic labels work while remote participant Vietnamese labels are ignored
+    {
+      let on = false, localClicks = 0, remoteClicks = 0, spoken = 0;
+      const remoteVi = {
+        disabled: false,
+        getAttribute: (name: string) => (name === 'aria-label' ? 'Tắt tiếng micrô của người tham gia khác' : null),
+        click() { remoteClicks++; },
+      };
+      const localVi = {
+        disabled: false,
+        getAttribute(name: string) {
+          if (name === 'aria-label') return on ? 'Tắt micrô (ctrl + d)' : 'Bật micrô (ctrl + d)';
+          return null;
+        },
+        click() { localClicks++; on = !on; },
+      };
+      (globalThis as any).document = {
+        querySelectorAll: (sel?: string) => (sel === 'iframe' ? [] : [remoteVi, localVi]),
+      };
+      const page = { async evaluate(fn: any, arg: any) { return fn(arg); } };
+      const controller = createSpeakController(page as any, { platform: 'google_meet', voiceAgentEnabled: true } as any,
+        () => ({ async speak() { assert(on); spoken++; return 'completed'; }, stop() {} }));
+      assert.equal(await controller.speak('Xin chào Meet'), 'completed');
+      assert.equal(spoken, 1);
+      assert.equal(localClicks, 2);
+      assert.equal(remoteClicks, 0);
+      assert.equal(on, false);
+    }
   } finally {
     (globalThis as any).document = previous;
   }
+});
+
+test('preempting speech whose ready fails still mutes an already-open microphone (no hot-mic race)', async () => {
+  const micTransitions: boolean[] = [];
+  let releaseFirstPlay!: () => void;
+  const firstPlayGate = new Promise<void>(resolve => { releaseFirstPlay = resolve; });
+  let releaseSecondReady!: (ok: boolean) => void;
+  const secondReadyGate = new Promise<boolean>(resolve => { releaseSecondReady = resolve; });
+  let prepareIndex = 0;
+  const page = {
+    async evaluate(_fn: unknown, arg: { desiredOn: boolean }) {
+      micTransitions.push(arg.desiredOn);
+      return arg.desiredOn;
+    },
+  };
+  const controller = createSpeakController(
+    page as never,
+    { platform: 'google_meet', voiceAgentEnabled: true } as never,
+    () => ({
+      async speak() { return 'completed'; },
+      stop() {},
+      prepare() {
+        const idx = ++prepareIndex;
+        return {
+          ready: idx === 1 ? Promise.resolve(true) : secondReadyGate,
+          cancel() {},
+          async play() {
+            if (idx === 1) await firstPlayGate;
+            return idx === 1 ? 'stopped' : 'failed';
+          },
+        };
+      },
+    }),
+  );
+
+  const first = controller.prepare!('Câu đầu');
+  const second = controller.prepare!('Câu hai lỗi');
+  const p1 = first.play(undefined, false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(micTransitions, [true], 'first speech opened the mic');
+
+  // Preempt while speech 1 is still active, then let speech 1 finish its finally block before speech 2 ready fails.
+  const p2 = second.play(undefined, false);
+  releaseFirstPlay();
+  assert.equal(await p1, 'stopped');
+  releaseSecondReady(false);
+  assert.equal(await p2, 'failed');
+  assert.deepEqual(micTransitions, [true, false], 'preempting failure must close the hot mic');
 });

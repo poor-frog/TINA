@@ -29,6 +29,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { OPEN_ENTITY_EVENT, dispatchOpenMeeting } from "../canvas/actions";
+import { useUiTheme } from "../app/theme";
+import { TetBrandLogo } from "./tet/TetIcons";
 import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
@@ -309,6 +311,10 @@ function conversationTitle(title?: string | null): string {
 export type AskActivityStatus = "idle" | "busy" | "approval";
 
 function TinaBrandMark({ width = 22, height = 24 }: { width?: number; height?: number }) {
+  const [uiTheme] = useUiTheme();
+  if (uiTheme === "tet-2027") {
+    return <TetBrandLogo size={Math.max(width, height)} className="tina-web-brand-mark" />;
+  }
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"

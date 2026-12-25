@@ -2,12 +2,23 @@
 import hashlib
 import json
 import math
+import os
 import time
 from pathlib import Path
 
 import numpy as np
 
 KWS_WAKE_THRESHOLD = 0.3
+_DEFAULT_MAX_SAMPLE_JUMP = 512  # 32ms @ 16kHz (tolerates up to 4 dropped AudioWorklet quanta)
+
+
+def _max_sample_jump_samples() -> int:
+    raw = os.environ.get('KWS_MAX_SAMPLE_JUMP_SAMPLES', '')
+    try:
+        val = int(raw) if raw.strip() else _DEFAULT_MAX_SAMPLE_JUMP
+    except ValueError:
+        return _DEFAULT_MAX_SAMPLE_JUMP
+    return max(160, min(3200, val))
 
 
 def manifest():
@@ -79,13 +90,15 @@ class KwsMonitor:
         self.tick()
         row = self.channels.get(channel)
         reset = None
-        # Do not destroy the streaming acoustic buffer on Meet DOM speaker-glow switches alone;
-        # only genuine acoustic discontinuities (backwards clock, >1s gap, or >10ms sample jump) reset KWS.
+        # Do not destroy the streaming acoustic buffer on Meet DOM speaker-glow switches or minor
+        # render-quantum jitter; only genuine discontinuities (backwards clock, >1s gap, or large
+        # sample jump) reset KWS.
+        max_jump = _max_sample_jump_samples()
         sample_jump = (
             start_sample is not None
             and row is not None
             and row['next_sample'] is not None
-            and abs(start_sample - row['next_sample']) > 160
+            and abs(start_sample - row['next_sample']) > max_jump
         )
         if row and (stamp < row['stamp'] or stamp - row['stamp'] > 1000 or sample_jump):
             reset = 'source'
@@ -95,7 +108,7 @@ class KwsMonitor:
             if len(self.channels) >= 32:
                 return
             streams, self.spare = self.spare, None
-            row = {'streams': streams if streams is not None else self.factory(), 'last_wake': {}, 'participant': None}
+            row = {'streams': streams if streams is not None else self.factory(), 'last_wake': {}, 'last_any_wake': -math.inf, 'participant': None}
             self.channels[channel] = row
         health = self.health.setdefault(channel, {'frames': 0, 'identity_resets': 0, 'source_resets': 0,
                                                   'peaks': {}, 'reported': started})
@@ -113,8 +126,11 @@ class KwsMonitor:
             health['peaks'][name] = max(health['peaks'].get(name, 0), score)
             if not math.isfinite(score) or not 0 <= score <= 1:
                 raise ValueError('Invalid shadow score')
-            if score >= KWS_WAKE_THRESHOLD and started - row['last_wake'].get(name, -math.inf) >= 1.5:
+            if (score >= KWS_WAKE_THRESHOLD
+                    and started - row['last_wake'].get(name, -math.inf) >= 1.5
+                    and started - row.get('last_any_wake', -math.inf) >= 1.5):
                 row['last_wake'][name] = started
+                row['last_any_wake'] = started
                 self.emit({'event': 'kws', 'status': 'wake', 'model': name, 'channel': channel,
                            'score': round(score, 6), 'source_frame_end_ms': stamp + len(samples) / 16,
                            'source_start_ms': max(row['start_ms'], stamp + len(samples) / 16 - 2000),

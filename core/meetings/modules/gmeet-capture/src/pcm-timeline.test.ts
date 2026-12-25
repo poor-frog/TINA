@@ -175,3 +175,40 @@ console.log('PCM frame A/B: 64/256 ms preserve samples and timestamps without du
   assert.equal(deliveredAfterThrow[0].length, 1024);
 }
 console.log('worklet zero-copy transfer + single-flight addModule OK');
+
+// Regression: +0.96% Docker/PulseAudio fast audio clock (fallback branch, getOutputTimestamp -> 0)
+// slews monotonically back within <= 250ms of wall clock instead of drifting past +1000ms/+5000ms fences.
+{
+  let driftNode: any;
+  const PrevNode = (globalThis as any).AudioWorkletNode;
+  (globalThis as any).AudioWorkletNode = class { port: any = {}; constructor() { driftNode = this; } };
+  const origNow = Date.now;
+  let fakeNow = 1_000_000;
+  Date.now = () => fakeNow;
+  try {
+    const frames: number[] = [];
+    const driftCtx: any = {
+      currentTime: 0,
+      sampleRate: 16000,
+      audioWorklet: { addModule: async () => {} },
+      getOutputTimestamp: () => ({ contextTime: 0, performanceTime: 0 }),
+    };
+    await createPcmCaptureNode(driftCtx, (_pcm, timeline) => { if (timeline) frames.push(timeline.captureMs); }, 'drift-worklet', 1024);
+    // Simulate 3 minutes of 64ms frames running +0.96% faster than wall time (~2800 frames).
+    for (let i = 0; i < 2800; i++) {
+      fakeNow += 64 / 1.0096;
+      driftNode.port.onmessage({ data: { pcm: new Float32Array(1024), startFrame: i * 1024 } });
+    }
+    let strictlyMonotonic = true;
+    for (let i = 1; i < frames.length; i++) {
+      if (frames[i] < frames[i - 1]) strictlyMonotonic = false;
+    }
+    const maxLeadMs = frames.at(-1)! - (fakeNow - 64);
+    assert.equal(strictlyMonotonic, true, 'slewed fallback capture clock must never rewind');
+    assert.ok(maxLeadMs <= 255, `fast fallback clock must stay within 250ms of wall clock, got ${maxLeadMs}ms`);
+  } finally {
+    Date.now = origNow;
+    (globalThis as any).AudioWorkletNode = PrevNode;
+  }
+}
+console.log('fallback capture clock: monotonic drift slewing prevents +0.96% future drift');

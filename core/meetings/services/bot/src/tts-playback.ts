@@ -47,6 +47,8 @@ export interface TtsPlayback {
 }
 export interface TtsPlaybackOptions {
   prebufferMs?:number;
+  leadSilenceMs?: number;
+  tailSilenceMs?: number;
   profile?:()=>string|undefined;
   meetingId?: number;
   setMute?: (muted: boolean) => void | Promise<void>;
@@ -59,6 +61,14 @@ export interface TtsPlaybackOptions {
 export function createTtsPlayback(log: (m: string) => void = () => {}, options: TtsPlaybackOptions = {}): TtsPlayback {
   const configured=options.prebufferMs??Number(process.env.TINA_TTS_PREBUFFER_MS??150);
   const prebuffer=24000*2*(Number.isFinite(configured)&&configured>=80&&configured<=1000?configured:150)/1000;
+  const defaultLeadMs = options.spawnProcess ? 0 : 160;
+  const defaultTailMs = options.spawnProcess ? 0 : 240;
+  const configuredLead = options.leadSilenceMs ?? (process.env.TINA_TTS_LEAD_SILENCE_MS !== undefined ? Number(process.env.TINA_TTS_LEAD_SILENCE_MS) : defaultLeadMs);
+  const leadSilenceMs = Number.isFinite(configuredLead) && configuredLead >= 0 && configuredLead <= 500 ? configuredLead : defaultLeadMs;
+  const leadSilenceBytes = Math.round(24000 * leadSilenceMs / 1000) * 2;
+  const configuredTail = options.tailSilenceMs ?? (process.env.TINA_TTS_TAIL_SILENCE_MS !== undefined ? Number(process.env.TINA_TTS_TAIL_SILENCE_MS) : defaultTailMs);
+  const tailSilenceMs = Number.isFinite(configuredTail) && configuredTail >= 0 && configuredTail <= 1000 ? configuredTail : defaultTailMs;
+  const tailSilenceBytes = Math.round(24000 * tailSilenceMs / 1000) * 2;
   const highWaterMark = Math.max(24000, Math.ceil(prebuffer) + 4800);
   let muteQueue: Promise<void> = Promise.resolve();
   const mute = (value: boolean): Promise<boolean> => {
@@ -77,7 +87,7 @@ export function createTtsPlayback(log: (m: string) => void = () => {}, options: 
     const timing: SpeechTiming = { requestedAtMs: Date.now() };
     const buffer = new PassThrough({ highWaterMark });
     let request: ClientRequest | undefined, response: IncomingMessage | undefined, proc: ChildProcess | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined, settled = false, ended = false, bytes = 0, playing = false;
+    let timer: ReturnType<typeof setTimeout> | undefined, settled = false, ended = false, resEnded = false, bytes = 0, playing = false;
     let failedBeforePlayback = false;
     let keepSinkOpen: KeepOpenOption = false;
     let readyResolve!: (ready: boolean) => void, doneResolve!: (outcome: PlaybackOutcome) => void;
@@ -116,6 +126,7 @@ export function createTtsPlayback(log: (m: string) => void = () => {}, options: 
         if (playing) return done;
         if (active && active !== handle) { await finish('failed'); return done; }
         playing = true; active = handle; keepSinkOpen = keepOpen;
+        const freshUnmute = !sinkUnmuted;
         if (!sinkUnmuted) {
           timing.sinkUnmuteStartedAtMs = Date.now();
           const unmuted = await mute(false);
@@ -151,11 +162,33 @@ export function createTtsPlayback(log: (m: string) => void = () => {}, options: 
         // Process spawn alone does not prove that PCM reached the virtual microphone player.
         const first = buffer.read() as Buffer | null;
         if (!first || !player.stdin) { await finish('failed'); return done; }
-        player.stdin.write(first, error => {
+        const streamDone = buffer.readableEnded || (resEnded && buffer.readableLength === 0 && buffer.writableLength === 0);
+        if (streamDone) ended = true;
+        const staticClose = keepSinkOpen === false;
+        const chunks: Buffer[] = [];
+        if (freshUnmute && leadSilenceBytes > 0) chunks.push(Buffer.alloc(leadSilenceBytes));
+        chunks.push(first);
+        if (streamDone && staticClose && tailSilenceBytes > 0) chunks.push(Buffer.alloc(tailSilenceBytes));
+        const initialPayload = chunks.length === 1 ? first : Buffer.concat(chunks);
+        const endPlayerInput = () => {
+          if (settled || !player.stdin || player.stdin.writableEnded) return;
+          const keep = typeof keepSinkOpen === 'function' ? keepSinkOpen() : keepSinkOpen;
+          if (!keep && tailSilenceBytes > 0) player.stdin.end(Buffer.alloc(tailSilenceBytes));
+          else player.stdin.end();
+        };
+        player.stdin.write(initialPayload, error => {
           if (error) { void finish('failed'); return; }
           written = true; notify();
         });
-        buffer.pipe(player.stdin!);
+        if (streamDone) {
+          if (staticClose) player.stdin.end();
+          else endPlayerInput();
+        } else if (tailSilenceBytes > 0) {
+          buffer.once('end', endPlayerInput);
+          buffer.pipe(player.stdin!, { end: false });
+        } else {
+          buffer.pipe(player.stdin!);
+        }
         return done;
       },
     };
@@ -194,11 +227,15 @@ export function createTtsPlayback(log: (m: string) => void = () => {}, options: 
         });
         const buffered = () => { timing.readyAtMs ??= Date.now(); readyResolve(true); };
         buffer.on('readable', () => { if (buffer.readableLength >= prebuffer) buffered(); });
-        res.on('end', () => {
+        res.on('end', () => { resEnded = true; });
+        res.pipe(buffer);
+        // Listen to `buffer.on('finish')` (writable side complete after `res.pipe(buffer)`) rather
+        // than `res.on('end')` so short responses (< prebuffer) have flushed into `buffer` before
+        // `ready` resolves, without waiting for paused-mode readable `'end'`.
+        buffer.on('finish', () => {
           ended = true;
           if (!bytes || bytes % 2) finish('failed'); else buffered();
         });
-        res.pipe(buffer);
       });
       request.on('error', () => finish('failed'));
       timer = setTimeout(() => finish('failed'), Math.min(options.requestTimeoutMs ?? 150000, timeoutMs ?? 150000));

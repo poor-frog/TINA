@@ -69,20 +69,23 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>): P
     return new Response(null, { status: 404 });
   }
   const joined = path.join("/");
+  const encodedPath = path.map(encodeURIComponent).join("/");
   // Meetings-only mode (NEXT_PUBLIC_TERMINAL_MODE=meetings): the agent branch is refused at the edge —
   // hiding the surfaces client-side is not enough, a hand-crafted request must not reach agent-api.
   if (refusedInMeetingsMode(joined) || (!MEETINGS_DOMAIN.test(joined) && !(await canUseWorkspacePilot(joined)))) {
     return new Response(JSON.stringify({ error: "not_found", detail: "agent endpoints are disabled in meetings mode" }), { status: 404, headers: { "Content-Type": "application/json" } });
   }
-  const { url, headers } = await upstreamFor(joined, req.nextUrl.search);
+  const { url, headers } = await upstreamFor(encodedPath, req.nextUrl.search);
 
   const requestHeaders = { ...headers } as Record<string, string>;
   const rangeHeader = req.headers.get("range");
   if (rangeHeader) requestHeaders.Range = rangeHeader;
-  // Tie client disconnect abort only to idempotent GET requests (including SSE streams), never mutating writes.
+  // Tie client disconnect abort to idempotent GET requests (including SSE streams) and stateless
+  // voice preview synthesis so cancelling a preview stops upstream TTS immediately.
   let getAbort: AbortController | undefined;
   let cleanupAbort = () => {};
-  if (req.method === "GET" && req.signal) {
+  const cancellableRequest = req.method === "GET" || (req.method === "POST" && joined === "bots/voice/preview");
+  if (cancellableRequest && req.signal) {
     getAbort = new AbortController();
     const onClientGone = () => getAbort?.abort();
     if (req.signal.aborted) {
@@ -127,7 +130,7 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>): P
 
     if (contentType.startsWith("audio/") || contentType.startsWith("video/") || contentType === "application/octet-stream") {
       const mediaHeaders = new Headers({ "Content-Type": contentType, "Cache-Control": "no-store" });
-      for (const name of ["content-length", "content-range", "accept-ranges", "content-disposition", "etag", "last-modified"]) {
+      for (const name of ["content-length", "content-range", "accept-ranges", "content-disposition", "etag", "last-modified", "x-voice-audio-cache"]) {
         const value = upstream.headers.get(name);
         if (value) mediaHeaders.set(name, value);
       }
@@ -136,7 +139,7 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>): P
 
     return new Response(await upstream.text(), {
       status: upstream.status,
-      headers: { "Content-Type": "application/json", "Cache-Control": "no-cache" },
+      headers: { "Content-Type": contentType || "application/json", "Cache-Control": "no-cache" },
     });
   } catch (err) {
     cleanupAbort();

@@ -104,10 +104,16 @@ const handoff = new TeamsCsrcChannelizer({
 });
 handoff.recordTransportEvent({ csrc: 201, active: true, tMs: 0 });
 handoff.feedAudio(pcm(1), 100);
+check('soleActiveCsrc returns the sole active speaker when no provisional overlap exists',
+  handoff.soleActiveCsrc() === 201, String(handoff.soleActiveCsrc()));
 handoff.recordTransportEvent({ csrc: 840, active: true, tMs: 1000 });
+check('soleActiveCsrc returns undefined while a second speaker is in provisional hold',
+  handoff.soleActiveCsrc() === undefined, String(handoff.soleActiveCsrc()));
 handoff.feedAudio(pcm(11), 1100);
 handoff.recordTransportEvent({ csrc: 201, active: false, tMs: 1200 });
 handoff.feedAudio(pcm(13), 1300);
+check('soleActiveCsrc resolves to the promoted speaker once the previous speaker stops',
+  handoff.soleActiveCsrc() === 840, String(handoff.soleActiveCsrc()));
 check('a surviving handoff promotes on the next PCM frame with its held onset',
   handoffFrames.some((frame) => frame.csrc === 840 && frame.tsMs === 1100 && frame.backfilled),
   JSON.stringify(handoffFrames));

@@ -19,6 +19,8 @@ import { highlightSearchMatch } from "./lucian/LucianExpandingSearchBar";
 import { LucianSessionHighlight } from "./lucian/LucianSessionHighlight";
 import { LucianSlidingTabs, type SlidingTabOption } from "./lucian/LucianSlidingTabs";
 import { WebModelsPanel } from "./WebModelsPanel";
+import { ThemesPanel } from "./ThemesPanel";
+import { TetSealIcon } from "./tet/TetIcons";
 import type { WebUser } from "./useWebIdentity";
 
 export type SettingsWorkspace = "personal" | "team";
@@ -29,6 +31,7 @@ export type SettingsSectionId =
   | "voice"
   | "tokens"
   | "github"
+  | "themes"
   | "appearance"
   | "account"
   | "workspaces"
@@ -94,6 +97,15 @@ const SECTIONS: readonly SectionDef[] = [
     description: "Choose the voice TINA uses when speaking in your meetings and preview how it sounds.",
     icon: "mic",
     keywords: "voice assistant speaker audio speech tts preview preset",
+  },
+  {
+    id: "themes",
+    workspace: "personal",
+    group: "Preferences",
+    label: "Themes",
+    description: "Switch between TINA Default and festive Modern Oriental themes such as Tết Nguyên Đán Đinh Mùi 2027.",
+    icon: "sparkleSmall",
+    keywords: "themes skin tet 2027 dinh mui lunar new year xuan mai dao modern oriental festive default",
   },
   {
     id: "appearance",
@@ -409,6 +421,8 @@ export function SettingsView({
             <GitHubTokenCard />
           </div>
         );
+      case "themes":
+        return <ThemesPanel />;
       case "appearance":
         return (
           <div className="tina-web-settings-stack">
@@ -466,6 +480,22 @@ export function SettingsView({
                     </strong>
                     <span>Crisp daylight canvas with high-contrast charcoal ink and deep teal highlights.</span>
                   </span>
+                </button>
+              </div>
+              <div className="tina-appearance-themes-banner">
+                <div>
+                  <strong>
+                    <TetSealIcon size={16} />
+                    <span>Tết Đinh Mùi 2027 &amp; UI Themes</span>
+                  </strong>
+                  <span>Chuyển đổi giữa giao diện Default và chủ đề Tết Nguyên Đán 2027 (Giấy Dó · Đỏ Son · Vàng Đồng).</span>
+                </div>
+                <button
+                  type="button"
+                  className="tina-web-btn-ghost"
+                  onClick={() => setSection("themes")}
+                >
+                  <span>Mở Themes</span>
                 </button>
               </div>
             </section>

@@ -109,3 +109,26 @@
   background: rgba(23, 107, 91, 0.16);
   color: #0a362e;
 }
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .btnContinue {
+  border-color: rgba(217, 119, 6, 0.36);
+  background: rgba(185, 28, 28, 0.09);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .btnContinue:hover {
+  border-color: rgba(217, 119, 6, 0.56);
+  background: rgba(185, 28, 28, 0.16);
+  color: #7f1d1d;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .btnContinue {
+  border-color: rgba(245, 158, 11, 0.36);
+  background: rgba(220, 38, 38, 0.22);
+  color: #fde68a;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .btnContinue:hover {
+  border-color: rgba(245, 158, 11, 0.56);
+  background: rgba(220, 38, 38, 0.32);
+}

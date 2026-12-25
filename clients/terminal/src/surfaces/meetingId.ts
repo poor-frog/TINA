@@ -59,6 +59,26 @@ const DISCORD_HOSTS = new Set([
   "discord.com", "www.discord.com", "canary.discord.com", "ptb.discord.com",
   "discordapp.com", "www.discordapp.com",
 ]);
+// Teams web-client host suffixes — kept in step with meeting-api collector/meeting_link.py
+// and join/src/msteams/auth-redirect.ts.
+const TEAMS_HOST_SUFFIXES = [
+  "teams.microsoft.com",
+  "teams.live.com",
+  "teams.microsoft.us",
+  "teams.cloud.microsoft",
+] as const;
+
+function isTeamsHost(host: string): boolean {
+  return TEAMS_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 
 /** A Discord channel link → "<guildId>:<channelId>", or null. Path shape is exact: deeper
  *  permalinks (/channels/<guild>/<channel>/<message>) and DMs (/channels/@me/<id>) are not
@@ -143,15 +163,15 @@ export function parseMeetingInput(raw: string, jitsiHosts: readonly string[] = [
       const m = url.pathname.match(ZOOM_ID) || url.search.match(ZOOM_ID);
       return m ? { platform: "zoom", native_meeting_id: m[0] } : null;
     }
-    if (host.includes("teams.microsoft.com") || host.includes("teams.live.com")) {
+    if (isTeamsHost(host)) {
       // Classic deep link carries the thread id (…/l/meetup-join/19:meeting_…@thread.v2).
-      const decoded = decodeURIComponent(input);
+      const decoded = safeDecodeURIComponent(input);
       const thread = decoded.match(/19:meeting_[^@%\s/]+@thread\.v2/i);
       if (thread) return { platform: "teams", native_meeting_id: thread[0] };
       // New short meeting link: teams.microsoft.com/meet/<id>?p=<passcode> — the native id is the path
       // segment; the passcode rides along in `meeting_url` (sent verbatim by the Add-bot call).
       const short = url.pathname.match(/\/meet\/([^/?#]+)/i);
-      if (short) return { platform: "teams", native_meeting_id: short[1] };
+      if (short) return { platform: "teams", native_meeting_id: safeDecodeURIComponent(short[1]) };
       return null;
     }
     if (DISCORD_HOSTS.has(host)) {

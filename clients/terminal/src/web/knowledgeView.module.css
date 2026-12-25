@@ -1802,6 +1802,12 @@
     var(--tw-bg);
 }
 
+:global(html[data-ui-theme="tet-2027"]) .graphCanvas {
+  background:
+    radial-gradient(circle at 18% 12%, rgba(217, 119, 6, 0.12), transparent 52%),
+    var(--tw-bg);
+}
+
 .graphCanvasPanning {
   cursor: grabbing;
   user-select: none;
@@ -3659,6 +3665,30 @@
   --warn: #b45309;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .copilotCommit,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .copilotLiveBadge,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .copilotSchedBadge {
+  background: rgba(185, 28, 28, 0.09);
+  border-color: rgba(217, 119, 6, 0.34);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .copilotBubbleUser {
+  background: #f3ece0;
+  border-color: rgba(217, 119, 6, 0.28);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .docProse {
+  --accent: var(--tet-crimson, #b91c1c);
+  --green: var(--tet-crimson-deep, #991b1b);
+  --warn: var(--tet-gold-deep, #b45309);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .copilotBubbleUser {
+  background: rgba(185, 28, 28, 0.2);
+  border-color: rgba(245, 158, 11, 0.28);
+}
+
 :global(html[data-theme="light"]) .copilotProse {
   --panel: #f8faf9;
   --panel2: #eef2f1;
@@ -3741,4 +3771,32 @@
   .card {
     padding: 16px;
   }
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .copilotProse {
+  --accent: var(--tet-crimson, #b91c1c);
+  --green: var(--tet-crimson-deep, #991b1b);
+  --warn: var(--tet-gold-deep, #b45309);
+}
+
+:global(html[data-ui-theme="tet-2027"]) .wsTagShared,
+:global(html[data-ui-theme="tet-2027"]) .chipActive,
+:global(html[data-ui-theme="tet-2027"]) .categoryPill,
+:global(html[data-ui-theme="tet-2027"]) .fileExtBadge,
+:global(html[data-ui-theme="tet-2027"]) .graphActiveFilterChip,
+:global(html[data-ui-theme="tet-2027"]) .graphToolBtnActive {
+  border-color: color-mix(in srgb, var(--tet-gold, #d97706) 40%, transparent);
+}
+
+:global(html[data-ui-theme="tet-2027"]) .tabBtnActive {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tet-gold, #d97706) 42%, transparent);
+}
+
+:global(html[data-ui-theme="tet-2027"]) .graphSearchBox:focus-within {
+  border-color: color-mix(in srgb, var(--tet-gold, #d97706) 56%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tet-gold, #d97706) 16%, transparent);
+}
+
+:global(html[data-ui-theme="tet-2027"]) .wsDotMounted {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tet-gold, #d97706) 24%, transparent);
 }

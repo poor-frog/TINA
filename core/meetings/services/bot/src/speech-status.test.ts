@@ -378,7 +378,9 @@ test('prebufferMs above 500ms does not deadlock on PassThrough backpressure', as
     setMute() {},
     spawnProcess() {
       const child = new EventEmitter() as unknown as ChildProcess;
-      Object.assign(child, { stdin: new PassThrough(), stderr: new PassThrough(),
+      const stdin = new PassThrough();
+      stdin.resume();
+      Object.assign(child, { stdin, stderr: new PassThrough(),
         kill() { child.emit('exit', null); return true; } });
       child.stdin!.on('finish', () => setImmediate(() => child.emit('exit', 0)));
       setImmediate(() => child.emit('spawn'));
@@ -537,6 +539,53 @@ test('speak() supports dynamic keepOpen callback and records sink_unmute timesta
     assert.deepEqual(mutes, [false, true], 'sink must mute once held-open answer completes');
     assert.equal(startedTimings[1]!.sinkUnmutedAtMs! - startedTimings[1]!.sinkUnmuteStartedAtMs!, 0);
     assert(logs.some(line => line.includes('sink_unmute skipped durationMs=0')));
+  } finally {
+    await playback.stop();
+    if (previous === undefined) delete process.env.TTS_SERVICE_URL; else process.env.TTS_SERVICE_URL = previous;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('lead/tail silence pads fresh unmute and final close without adding inter-sentence gaps on keepOpen, and short < prebuffer PCM plays cleanly', async () => {
+  const previous = process.env.TTS_SERVICE_URL;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.once('end', () => res.end(Buffer.alloc(200, 0x11))); // 200 bytes << 7200 prebuffer
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  process.env.TTS_SERVICE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const playedChunks: Buffer[] = [];
+  const playback = createTtsPlayback(() => {}, {
+    leadSilenceMs: 100, // 4800 bytes
+    tailSilenceMs: 150, // 7200 bytes
+    setMute() {},
+    spawnProcess() {
+      const p = new EventEmitter() as unknown as ChildProcess;
+      const chunks: Buffer[] = [];
+      const stdin = new Writable({
+        write(chunk, _enc, done) { chunks.push(Buffer.from(chunk)); done(); },
+      });
+      Object.assign(p, { stdin, stderr: new PassThrough(), kill() { p.emit('exit', null); return true; } });
+      stdin.on('finish', () => { playedChunks.push(Buffer.concat(chunks)); setImmediate(() => p.emit('exit', 0)); });
+      setImmediate(() => p.emit('spawn'));
+      return p;
+    },
+  });
+  try {
+    const s1 = playback.prepare!('short one');
+    const s2 = playback.prepare!('short two');
+    assert.equal(await s1.ready, true);
+    assert.equal(await s2.ready, true);
+    assert.equal(await s1.play(undefined, true), 'completed');
+    assert.equal(await s2.play(undefined, false), 'completed');
+    // Sentence 1 (fresh unmute, keepOpen=true): lead (4800) + audio (200) + no tail = 5000 bytes
+    assert.equal(playedChunks[0].length, 4800 + 200);
+    assert(playedChunks[0].subarray(0, 4800).every(b => b === 0));
+    assert(playedChunks[0].subarray(4800).every(b => b === 0x11));
+    // Sentence 2 (already unmuted, keepOpen=false): no lead + audio (200) + tail (7200) = 7400 bytes
+    assert.equal(playedChunks[1].length, 200 + 7200);
+    assert(playedChunks[1].subarray(0, 200).every(b => b === 0x11));
+    assert(playedChunks[1].subarray(200).every(b => b === 0));
   } finally {
     await playback.stop();
     if (previous === undefined) delete process.env.TTS_SERVICE_URL; else process.env.TTS_SERVICE_URL = previous;

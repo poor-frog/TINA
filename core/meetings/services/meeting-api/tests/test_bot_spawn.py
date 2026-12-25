@@ -1215,6 +1215,22 @@ def test_teams_thread_id_keeps_the_meetup_join_deep_link(monkeypatch):
         f"https://teams.microsoft.com/l/meetup-join/{TEAMS_THREAD_ID}"
     )
 
+    # Classic Teams thread IDs carry Base64 `=` / `==` padding before `@thread.v2`.
+    padded_id = "19:meeting_NjM4YjM5NmEtZDQ3Yi00==@thread.v2"
+    runtime2 = FakeRuntimeClient()
+    r2 = _client(InMemoryMeetingRepo(), runtime2).post("/bots", headers=HEADERS, json={
+        "platform": "teams", "native_meeting_id": padded_id,
+    })
+    assert r2.status_code == 201, r2.text
+    assert _spawned_invocation(runtime2)["meetingUrl"] == (
+        f"https://teams.microsoft.com/l/meetup-join/{padded_id}"
+    )
+    # Stray `=` outside a valid thread ID still 422s.
+    r3 = _client(InMemoryMeetingRepo(), FakeRuntimeClient()).post("/bots", headers=HEADERS, json={
+        "platform": "teams", "native_meeting_id": "397421056486982?p=X8hc",
+    })
+    assert r3.status_code == 422
+
 
 def test_teams_passcode_never_reaches_meeting_readback(monkeypatch):
     """#892 A4 — the passcode is on the URL the BOT gets and on nothing that is stored or read

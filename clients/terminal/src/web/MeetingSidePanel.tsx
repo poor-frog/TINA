@@ -2042,6 +2042,7 @@ export function MeetingSidePanel({
     ],
     [meetingsOnly, totalBadgeCount],
   );
+  const isVoiceCapablePlatform = ["google_meet", "teams"].includes(platformApiSlug(meeting?.platform, ""));
   const [voiceExpiryTick, setVoiceExpiryTick] = useState(0);
   useEffect(() => {
     if (!isLive || !voiceSnapshot || typeof voiceSnapshot !== "object") return;
@@ -2050,9 +2051,16 @@ export function MeetingSidePanel({
       typeof observed === "number" && Number.isFinite(observed)
         ? observed + VOICE_ACTIVITY_TTL - Date.now()
         : VOICE_ACTIVITY_TTL;
-    if (wait <= 0) return;
-    const timer = window.setTimeout(() => setVoiceExpiryTick((n) => n + 1), Math.min(wait, VOICE_ACTIVITY_TTL) + 50);
-    return () => window.clearTimeout(timer);
+    const bump = () => setVoiceExpiryTick((n) => n + 1);
+    const timer = wait > 0 ? window.setTimeout(bump, Math.min(wait, VOICE_ACTIVITY_TTL) + 50) : undefined;
+    const onVisible = () => {
+      if (!document.hidden) bump();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [isLive, voiceSnapshot]);
 
   const voicePhase: VoiceActivity = useMemo(() => {
@@ -2832,7 +2840,7 @@ export function MeetingSidePanel({
               />
             </div>
 
-            {(isLive || voiceReplies.length > 0) && (
+            {((isLive && isVoiceCapablePlatform) || voiceReplies.length > 0) && (
               <div
                 className={styles.voiceOrbStrip}
                 data-phase={voicePhase}

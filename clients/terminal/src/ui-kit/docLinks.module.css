@@ -160,6 +160,30 @@
   --dc-border-hover: rgba(23, 107, 91, 0.48);
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .chip,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .chip[data-kind="meeting"] {
+  --dc-fg: #991b1b;
+  --dc-fg-hover: #7f1d1d;
+  --dc-bg: rgba(185, 28, 28, 0.07);
+  --dc-bg-hover: rgba(185, 28, 28, 0.13);
+  --dc-bg-active: rgba(185, 28, 28, 0.18);
+  --dc-border: rgba(217, 119, 6, 0.3);
+  --dc-border-hover: rgba(217, 119, 6, 0.56);
+  --dc-focus: #d97706;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .chip,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .chip[data-kind="meeting"] {
+  --dc-fg: #fde68a;
+  --dc-fg-hover: #fef3c7;
+  --dc-bg: rgba(220, 38, 38, 0.18);
+  --dc-bg-hover: rgba(220, 38, 38, 0.26);
+  --dc-bg-active: rgba(220, 38, 38, 0.34);
+  --dc-border: rgba(245, 158, 11, 0.34);
+  --dc-border-hover: rgba(245, 158, 11, 0.58);
+  --dc-focus: #f59e0b;
+}
+
 :global(html[data-theme="light"]) .chip[data-kind="person"] {
   --dc-fg: #1d4ed8;
   --dc-fg-hover: #1e40af;

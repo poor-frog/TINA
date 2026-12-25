@@ -274,6 +274,24 @@
   color: #b91c1c;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .cardUploading,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .toneDoc {
+  border-color: rgba(217, 119, 6, 0.36);
+  background: rgba(185, 28, 28, 0.09);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .subUploading {
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .cardUploading,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .toneDoc {
+  border-color: rgba(245, 158, 11, 0.36);
+  background: rgba(220, 38, 38, 0.2);
+  color: #fde68a;
+}
+
 :global(html[data-theme="light"]) .remove:hover:not(:disabled) {
   background: rgba(15, 23, 42, 0.08);
   color: #0f172a;

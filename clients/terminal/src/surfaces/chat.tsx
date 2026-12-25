@@ -17,7 +17,7 @@ import { listSessions } from "./sessionsApi";
 import { streamChatTurn, type ChatPhase } from "./chatStream";
 import { buildChatContext, focusTarget, readIncludeSchedule, scheduleEligible, writeIncludeSchedule, type FocusPayload } from "./chatContext";
 import { useLiveMeetings } from "./liveMeetings";
-import { platformApiSlug, stripPlatformTitlePrefix } from "./meetingId";
+import { parseMeetingInput, platformApiSlug, stripPlatformTitlePrefix } from "./meetingId";
 import { meetingPhase, type MeetingMock, type MeetingPhase } from "./meetingModel";
 import { ASK_CHAT_EVENT, ONBOARDING_KICKOFF_MARK, ONBOARDING_SEED_EVENT, ONBOARDING_GREETING, ONBOARDING_GROUNDING, ONBOARDING_REPLY_SEP, type AskChatDetail } from "../canvas/actions";
 
@@ -441,13 +441,21 @@ function referenceContext(text: string): string {
       );
     } else {
       const notesPath = `kg/entities/meeting/${ref.value}.md`;
+      const inferredPlatform = /^19:meeting_[^@%\s/]+@thread\.v2$/i.test(ref.value)
+        ? "teams"
+        : parseMeetingInput(ref.value)?.platform ?? null;
+      const transcriptPath = /^\d+$/.test(ref.value) && !inferredPlatform
+        ? `/api/transcripts/by-id/${encodeURIComponent(ref.value)}`
+        : inferredPlatform
+          ? `/api/transcripts/${encodeURIComponent(platformApiSlug(inferredPlatform))}/${encodeURIComponent(ref.value)}`
+          : null;
       lines.push(
         `- token: ${ref.raw}`,
         "  kind: meeting",
         `  native_id: ${ref.value}`,
-        "  platform: google_meet",
+        ...(inferredPlatform ? [`  platform: ${platformApiSlug(inferredPlatform)}`] : []),
         `  notes_workspace_path: ${notesPath}`,
-        `  transcript_api_path: /api/transcripts/google_meet/${ref.value}`,
+        ...(transcriptPath ? [`  transcript_api_path: ${transcriptPath}`] : []),
         "  instruction: Use notes_workspace_path first; fetch or identify the transcript only when needed. Keep the visible chat compact: refer to the token instead of pasting the transcript.",
       );
     }

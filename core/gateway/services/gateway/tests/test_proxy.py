@@ -653,5 +653,57 @@ def test_extension_bearer_does_not_cross_route_or_credential_boundaries():
     assert "authorization" not in sent and "x-api-key" not in sent
     assert client.get("/agent/workspace/files", headers=headers).status_code == 403
     assert client.delete("/meetings/42", headers=headers).status_code == 403
+    assert client.delete("/bots/teams/19%3Ameeting_abc%3D%3D%40thread.v2/speak", headers=headers).status_code == 200
+    assert upstream.last["url"].endswith("/bots/teams/19%3Ameeting_abc%3D%3D%40thread.v2/speak")
     assert client.get(path, headers={"X-API-Key": token}).status_code == 401
     assert client.get(path, headers=AUTH).status_code == 200
+
+
+def test_teams_native_id_and_dot_segments_are_encoded_on_bot_and_meeting_routes():
+    client, downstream = _client()
+    # Dot-dot path segment cannot traverse upstream; Teams special chars are re-encoded cleanly.
+    r = client.delete("/bots/teams/%2E%2E/speak", headers=AUTH)
+    assert r.status_code == 200
+    assert downstream.last["url"] == "http://meeting-api/bots/teams/%2E%2E/speak"
+    r2 = client.post("/bots/teams/19%3Ameeting_abc%3D%3D%40thread.v2/speak", headers=AUTH, json={"text": "hi"})
+    assert r2.status_code == 200
+    assert downstream.last["url"] == "http://meeting-api/bots/teams/19%3Ameeting_abc%3D%3D%40thread.v2/speak"
+
+
+def test_long_voice_routes_relay_audio_cache_header_via_stream_leg():
+    downstream = FakeDownstream(
+        status_code=200,
+        content_type="audio/wav",
+        stream_chunks=[b"RIFF"],
+        extra_headers={"x-voice-audio-cache": "hit", "cache-control": "no-store"},
+    )
+    client, _ = _client(downstream=downstream)
+    r = client.get("/meetings/1/voice-assistant/audio/00000000-0000-4000-8000-000000000123", headers=AUTH)
+    assert r.status_code == 200
+    assert r.headers.get("x-voice-audio-cache") == "hit"
+    assert r.headers.get("cache-control") == "no-store"
+    r2 = client.post("/bots/voice/preview", headers=AUTH, json={"voice": "Trúc Ly"})
+    assert r2.status_code == 200
+    assert r2.headers.get("x-voice-audio-cache") == "hit"
+    r3 = client.put("/meetings/1/voice-assistant", headers=AUTH, json={"enabled": True, "revision": 1})
+    assert r3.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_authorize_subscribe_forwards_x_user_workspaces():
+    from gateway.adapters import AdminApiAuthorizer
+
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/internal/validate":
+            return httpx.Response(200, json={"user_id": 9, "scopes": ["tx"], "max_concurrent": 3, "workspaces": [11, 22]})
+        if request.url.path == "/ws/authorize-subscribe":
+            captured["headers"] = dict(request.headers)
+            return httpx.Response(200, json={"authorized": [], "errors": []})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        auth = AdminApiAuthorizer(client, "http://admin-api", "http://meeting-api")
+        await auth.authorize_subscribe("tok", [{"platform": "teams", "native_id": "123"}])
+    assert captured["headers"].get("x-user-workspaces") == "11,22"

@@ -46,6 +46,14 @@ _ZOOM_HOSTED_PATH = re.compile(r"^/(?:meeting|j)/(\d{10,11})/?$", re.IGNORECASE)
 # ``<guildId>:<channelId>`` — the connector's id shape — and the join URL is the exact inverse.
 _DISCORD_SNOWFLAKE = re.compile(r"^\d{15,21}$")
 _DISCORD_NATIVE = re.compile(r"^(\d{15,21}):(\d{15,21})$")
+# Teams web client host suffixes — kept in step with bot_spawn/service.py and join/auth-redirect.ts.
+_TEAMS_HOST_SUFFIXES = (
+    "teams.microsoft.com",
+    "teams.live.com",
+    "teams.microsoft.us",
+    "teams.cloud.microsoft",
+)
+
 # The hosts Discord actually serves channel links from. Exact-host matched (see ``_host_is``):
 # a look-alike ``discord.com.evil.example`` must never yield a meeting address.
 _DISCORD_HOSTS = frozenset({
@@ -165,7 +173,7 @@ def parse_meeting_url(raw: str, *, generic_hosts: bool = True) -> Optional[tuple
         if "zoom" in host:
             m = _ZOOM_ID.search(parsed.path) or _ZOOM_ID.search(parsed.query)
             return ("zoom", m.group(0)) if m else None
-        if _host_is(host, "teams.microsoft.com") or _host_is(host, "teams.live.com"):
+        if any(_host_is(host, suffix) for suffix in _TEAMS_HOST_SUFFIXES):
             # Classic deep link carries the thread id (…/l/meetup-join/19:meeting_…@thread.v2).
             thread = _TEAMS_THREAD.search(unquote(value))
             if thread:

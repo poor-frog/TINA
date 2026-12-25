@@ -15,10 +15,16 @@ import { VadShadow } from './vad-shadow.js';
 import type { PreparedSpeech, SpeechTiming } from './tts-playback.js';
 
 const FOLLOW_UP_MS = 5_000;
+const FOLLOW_UP_SPEECH_BUDGET_MS = 20_000;
 const ACK_TIMEOUT_MS = 3_000;
 export const WAIT_NOTICE_DELAY_MS = 1_750;
 const WAIT_NOTICE_TIMEOUT_MS = 6_000;
 const RECOVERY_TIMEOUT_MS = 10_000;
+const AUDIO_BACKPRESSURE_FAIL_MS = 10_000;
+const resolveEchoWindowMs = (): number => {
+  const configured = Number(process.env.TINA_VOICE_ECHO_WINDOW_MS ?? 5000);
+  return Number.isFinite(configured) && configured >= 1800 && configured <= 15000 ? configured : 5000;
+};
 
 export type VoiceState = 'OFF' | 'LISTENING' | 'CAPTURING' | 'THINKING' | 'SPEAKING' | 'QUIET' | 'ERROR';
 export type VoiceDiagnosticCode = 'starting' | 'listening' | 'waiting_asr' | 'tts_unavailable' | 'sources_unavailable' | 'name_not_matched' | 'name_unconfirmed' | 'wake_confirmed'
@@ -162,9 +168,26 @@ export function nativeVoiceWorker(event: (value: Record<string, unknown>) => voi
       const timer = setTimeout(() => child.kill('SIGKILL'), 1000); timer.unref(); },
   };
   if (mode !== 'turn') {
+    let backpressureSince: number | undefined;
+    let backpressureLoggedAt = 0;
+    let droppedFrames = 0;
     worker.sendAudio = frame => {
       if (closed) return false;
-      if (child.stdin.writableLength > maxPending) { fail('input_backpressure'); return false; }
+      if (child.stdin.writableLength > maxPending) {
+        const now = Date.now();
+        backpressureSince ??= now;
+        droppedFrames++;
+        if (now - backpressureSince >= AUDIO_BACKPRESSURE_FAIL_MS) {
+          fail('input_backpressure', `sustained_${now - backpressureSince}ms_dropped_${droppedFrames}`);
+          return false;
+        }
+        if (now - backpressureLoggedAt >= 5000) {
+          backpressureLoggedAt = now;
+          console.warn(JSON.stringify({ type: 'voice_worker_audio_dropped', mode, dropped: droppedFrames, pending_bytes: child.stdin.writableLength, at_ms: now }));
+        }
+        return true;
+      }
+      backpressureSince = undefined;
       child.stdin.write(encodeBinaryAudioFrame(frame));
       return true;
     };
@@ -314,7 +337,7 @@ export class MeetingVoice {
   private revision = -1;
   private requestId?: string;
   private requestSpeakerKey?: string;
-  private waitingCaller?: {channel: number; participant?: string | null; expires: number; after: number; endMs?:number};
+  private waitingCaller?: {channel: number; participant?: string | null; expires: number; after: number; endMs?: number; speechStarted?: number; recentPlayback?: string[]};
   private continuationHypotheses: VoiceHypothesis[] = [];
   private epoch = 0;
   private generation = 0;
@@ -514,7 +537,7 @@ export class MeetingVoice {
     if (!this.vadListening || this.kwsEnabled && this.kwsStatus !== 'ready' || !['OFF', 'QUIET'].includes(this.state)) return;
     const caller = this.waitingCaller && Date.now() < this.waitingCaller.expires ? this.waitingCaller : undefined;
     const buffered = caller ? this.continuationHypotheses : [];
-    if (caller) this.trigger.continueAfter(caller.after, {channel: caller.channel, participant: caller.participant}, caller.expires);
+    if (caller) this.trigger.continueAfter(caller.after, {channel: caller.channel, participant: caller.participant}, caller.expires, caller.recentPlayback);
     else { this.trigger.reset(Date.now()); this.activity.clear(); }
     this.waitingCaller = undefined; this.continuationHypotheses = []; this.recent.clear();
     this.setState('LISTENING'); this.diagnose(this.idleDiagnostic??'listening');this.idleDiagnostic=undefined;
@@ -793,6 +816,15 @@ export class MeetingVoice {
       if (event.speech && !wasSpeaking && (['LISTENING', 'CAPTURING'].includes(this.state)||interruptible)) {
         try { this.requestEndpoint(channel, null); } catch { /* ASR cadence remains the fallback. */ }
       }
+      if (event.speech && !wasSpeaking && this.state === 'QUIET' && this.waitingCaller
+          && this.waitingCaller.channel === channel && Date.now() < this.waitingCaller.expires) {
+        const input = this.inputs.get(channel);
+        const sameCaller = !this.waitingCaller.participant || !input?.participant || input.participant === this.waitingCaller.participant;
+        if (sameCaller && event.stamp >= this.waitingCaller.after) {
+          this.waitingCaller.speechStarted ??= Date.now();
+          this.waitingCaller.expires = Math.max(this.waitingCaller.expires, this.waitingCaller.speechStarted + FOLLOW_UP_SPEECH_BUDGET_MS);
+        }
+      }
       this.activity.set(channel, { speech: event.speech, stamp: event.stamp, receivedAtMs: Date.now(),
         endMs: typeof event.endMs === 'number' ? event.endMs : undefined });
       if (!event.speech && typeof event.endMs === 'number' && Number.isFinite(event.endMs)
@@ -828,6 +860,11 @@ export class MeetingVoice {
     }
     if (!this.closed && this.worker && this.state === 'QUIET' && this.waitingCaller
         && Date.now() < this.waitingCaller.expires && value.channel === this.waitingCaller.channel) {
+      const sameCaller = !this.waitingCaller.participant || !value.participant || value.participant === this.waitingCaller.participant;
+      if (sameCaller && Number.isFinite(value.endMs) && value.endMs >= this.waitingCaller.after && value.text.trim()) {
+        this.waitingCaller.speechStarted ??= Date.now();
+        this.waitingCaller.expires = Math.max(this.waitingCaller.expires, this.waitingCaller.speechStarted + FOLLOW_UP_SPEECH_BUDGET_MS);
+      }
       if (this.continuationHypotheses.length >= 8) this.continuationHypotheses.shift();
       this.continuationHypotheses.push(value);
       return;
@@ -956,7 +993,7 @@ export class MeetingVoice {
     this.playedText='';this.speakingText='';this.playbackStarted=false;
     this.turnCaller=caller?.participant?{channel:caller.channel,participant:caller.participant}:undefined;
     this.turnQuestion=effectiveQuestion;
-    this.interruption=this.turnCaller?new VoiceInterruption(this.turnCaller,activity.endMs??this.trigger.endMs??Date.now()):undefined;
+    this.interruption=this.turnCaller?new VoiceInterruption(this.turnCaller,activity.endMs??this.trigger.endMs??Date.now(),Date.now,resolveEchoWindowMs()):undefined;
     this.markTiming('question_ready');
     if (!this.control('THINKING')) { this.processing = false; return; }
     this.setState('THINKING'); this.diagnose('thinking');
@@ -1193,7 +1230,14 @@ export class MeetingVoice {
       if (answer.reason==='clarification_exhausted') this.idleDiagnostic='dialogue_paused';
       else if (serviceFailure) this.idleDiagnostic='answer_failed';
       if (caller?.participant && speakerKey && (answer.clarification || !unanswered)) {
-        this.waitingCaller = {channel: caller.channel, participant: caller.participant, after: Date.now(), expires: Date.now() + FOLLOW_UP_MS};
+        const playedEchoes = this.playedText ? speechSentences(this.playedText).slice(-6) : [];
+        this.waitingCaller = {
+          channel: caller.channel,
+          participant: caller.participant,
+          after: Date.now(),
+          expires: Date.now() + FOLLOW_UP_MS,
+          ...(playedEchoes.length ? { recentPlayback: playedEchoes } : {}),
+        };
         this.continuationHypotheses = [];
       }
       if (answer.clarification || answer.evidence_available !== false) this.diagnose('completed');

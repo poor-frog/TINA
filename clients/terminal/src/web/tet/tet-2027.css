@@ -1,0 +1,1982 @@
+/* ==========================================================================
+   TINA Modern Oriental Theme — Tết Nguyên Đán Đinh Mùi 2027
+   Strictly scoped under html[data-ui-theme="tet-2027"] so the Default theme
+   remains 100% untouched. Supports both Giấy Dó Light (#FAF7F2) and
+   Sơn Mài Đêm Xuân Dark (#160E0D) with WCAG AA/AAA text contrast.
+   ========================================================================== */
+
+/* ── Layer 1: Primitive & Semantic Tokens (Giấy Dó Light — Default for Tết) ── */
+html[data-ui-theme="tet-2027"] {
+  --tet-paper: #faf7f2;
+  --tet-paper-bright: #fffdf9;
+  --tet-paper-warm: #f3ece0;
+  --tet-paper-deep: #eadfce;
+  --tet-crimson: #b91c1c;
+  --tet-crimson-deep: #991b1b;
+  --tet-crimson-soft: rgba(185, 28, 28, 0.09);
+  --tet-crimson-tint: rgba(185, 28, 28, 0.06);
+  --tet-gold: #d97706;
+  --tet-gold-deep: #b45309;
+  --tet-gold-light: #fde68a;
+  --tet-gold-soft: rgba(217, 119, 6, 0.14);
+  --tet-gold-glow: rgba(217, 119, 6, 0.28);
+  --tet-ink: #1f1412;
+  --tet-ink-2: #4b3934;
+  --tet-ink-3: #6c5750;
+  --tet-line: #e6dac8;
+  --tet-line-soft: #efe5d7;
+  --tet-line-strong: #d4c0a4;
+
+  /* Vietnamese-first crisp typography across entire document, portals, and embedded surfaces */
+  --font-body: "Be Vietnam Pro", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Be Vietnam Pro", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --sans: var(--font-body);
+  --display: var(--font-display);
+  --tw-font-body: var(--font-body);
+  --tw-font-display: var(--font-display);
+  --lp-sans: var(--font-body);
+  --lp-serif: "Newsreader", Georgia, "Times New Roman", serif;
+}
+
+/* ── Global Terminal & Dockview tokens under Tết Light ────────────────────── */
+html[data-ui-theme="tet-2027"][data-theme="light"] {
+  color-scheme: light;
+  --canvas: var(--tet-paper);
+  --surface: var(--tet-paper-bright);
+  --subtle: var(--tet-paper-warm);
+  --raised: var(--tet-paper-deep);
+  --rail: var(--tet-paper-warm);
+  --ink: var(--tet-ink);
+  --muted: var(--tet-ink-2);
+  --quiet: var(--tet-ink-3);
+  --brand: var(--tet-crimson);
+  --brand-hover: var(--tet-crimson-deep);
+  --on-brand: var(--tet-paper-bright);
+  --line: var(--tet-line);
+  --control-line: var(--tet-line-strong);
+  --focus: var(--tet-gold);
+  --accent: var(--tet-crimson);
+  --accentbg: var(--tet-crimson-soft);
+  --scrollbar-thumb: rgba(180, 83, 9, 0.24);
+  --scrollbar-thumb-hover: rgba(185, 28, 28, 0.48);
+}
+
+/* ── Global Terminal & Dockview tokens under Tết Dark (Sơn Mài Đêm Xuân) ──── */
+html[data-ui-theme="tet-2027"][data-theme="dark"] {
+  color-scheme: dark;
+  --tet-paper: #160e0d;
+  --tet-paper-bright: #1f1412;
+  --tet-paper-warm: #271916;
+  --tet-paper-deep: #32201c;
+  --tet-crimson: #dc2626;
+  --tet-crimson-deep: #b91c1c;
+  --tet-crimson-soft: rgba(220, 38, 38, 0.18);
+  --tet-crimson-tint: rgba(220, 38, 38, 0.1);
+  --tet-gold: #f59e0b;
+  --tet-gold-deep: #d97706;
+  --tet-gold-light: #fef3c7;
+  --tet-gold-soft: rgba(245, 158, 11, 0.18);
+  --tet-gold-glow: rgba(245, 158, 11, 0.34);
+  --tet-ink: #faf5ee;
+  --tet-ink-2: #e4d5c6;
+  --tet-ink-3: #b8a395;
+  --tet-line: #392622;
+  --tet-line-soft: #2e1e1a;
+  --tet-line-strong: #53362f;
+
+  --canvas: var(--tet-paper);
+  --surface: var(--tet-paper-bright);
+  --subtle: var(--tet-paper-warm);
+  --raised: var(--tet-paper-deep);
+  --rail: var(--tet-paper-warm);
+  --ink: var(--tet-ink);
+  --muted: var(--tet-ink-2);
+  --quiet: var(--tet-ink-3);
+  --brand: var(--tet-crimson);
+  --brand-hover: var(--tet-crimson-deep);
+  --on-brand: #fffdf9;
+  --line: var(--tet-line);
+  --control-line: var(--tet-line-strong);
+  --focus: var(--tet-gold);
+  --accent: var(--tet-crimson);
+  --accentbg: var(--tet-crimson-soft);
+  --scrollbar-thumb: rgba(180, 83, 9, 0.24);
+  --scrollbar-thumb-hover: rgba(185, 28, 28, 0.48);
+}
+
+/* ── Production Web App + Lucian Design System Tokens (.tina-web & .ux) ───── */
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-login-shell,
+html[data-ui-theme="tet-2027"][data-theme="light"] .ux {
+  --tw-teal: var(--tet-crimson);
+  --tw-on-teal: #fffdf9;
+  --tw-teal-hover: var(--tet-crimson-deep);
+  --tw-mint: var(--tet-crimson);
+  --tw-mint-bright: var(--tet-crimson-deep);
+  --tw-surface-teal: #fbf1e6;
+  --tw-subtle-teal: #f6e4d2;
+  --tw-bg: var(--tet-paper);
+  --tw-chrome: var(--tet-paper-bright);
+  --tw-card: var(--tet-paper-bright);
+  --tw-raised: var(--tet-paper-warm);
+  --tw-line: var(--tet-line);
+  --tw-line-soft: var(--tet-line-soft);
+  --tw-line-strong: var(--tet-line-strong);
+  --tw-text: var(--tet-ink);
+  --tw-text-2: var(--tet-ink-2);
+  --tw-text-3: var(--tet-ink-3);
+  --tw-text-4: #786258;
+  --tw-font-body: "Be Vietnam Pro", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --tw-font-display: "Be Vietnam Pro", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* Harmonize all Lucian primitives (zero leftover teal/cyan) */
+  --ux-page: var(--tet-paper);
+  --ux-surface: var(--tet-paper-bright);
+  --ux-surface-2: var(--tet-paper-warm);
+  --ux-surface-3: var(--tet-paper-deep);
+  --ux-ink: var(--tet-ink);
+  --ux-ink-2: var(--tet-ink-2);
+  --ux-ink-3: var(--tet-ink-3);
+  --ux-line: rgba(146, 64, 14, 0.14);
+  --ux-line-2: rgba(146, 64, 14, 0.24);
+  --ux-accent: var(--tet-crimson);
+  --ux-accent-2: var(--tet-gold);
+  --ux-accent-soft: rgba(185, 28, 28, 0.1);
+  --ux-accent-ink: #fffdf9;
+  --ux-mint: var(--tet-gold-deep);
+  --ux-grad: linear-gradient(120deg, #b91c1c, #d97706 55%, #f59e0b);
+  --ux-shadow: rgba(120, 53, 15, 0.1);
+  --ux-shadow-strong: rgba(120, 53, 15, 0.2);
+  color-scheme: light;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-login-shell,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .ux {
+  --tw-teal: var(--tet-crimson);
+  --tw-on-teal: #fffdf9;
+  --tw-teal-hover: var(--tet-crimson-deep);
+  --tw-mint: #fbbf24;
+  --tw-mint-bright: #fde68a;
+  --tw-surface-teal: #2e1917;
+  --tw-subtle-teal: #3d201c;
+  --tw-bg: var(--tet-paper);
+  --tw-chrome: #1c1211;
+  --tw-card: var(--tet-paper-bright);
+  --tw-raised: var(--tet-paper-warm);
+  --tw-line: var(--tet-line);
+  --tw-line-soft: var(--tet-line-soft);
+  --tw-line-strong: var(--tet-line-strong);
+  --tw-text: var(--tet-ink);
+  --tw-text-2: var(--tet-ink-2);
+  --tw-text-3: var(--tet-ink-3);
+  --tw-text-4: #9c8477;
+  --tw-font-body: "Be Vietnam Pro", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --tw-font-display: "Be Vietnam Pro", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  --ux-page: var(--tet-paper);
+  --ux-surface: var(--tet-paper-bright);
+  --ux-surface-2: var(--tet-paper-warm);
+  --ux-surface-3: var(--tet-paper-deep);
+  --ux-ink: var(--tet-ink);
+  --ux-ink-2: var(--tet-ink-2);
+  --ux-ink-3: var(--tet-ink-3);
+  --ux-line: rgba(251, 191, 36, 0.13);
+  --ux-line-2: rgba(251, 191, 36, 0.24);
+  --ux-accent: #fbbf24;
+  --ux-accent-2: #dc2626;
+  --ux-accent-soft: rgba(220, 38, 38, 0.2);
+  --ux-accent-ink: #fffdf9;
+  --ux-mint: #fbbf24;
+  --ux-grad: linear-gradient(120deg, #dc2626, #f59e0b 55%, #fde68a);
+  color-scheme: dark;
+}
+
+/* Warm subtle ambient backdrop wash — preserve .tina-web's `position: fixed; inset: 0;`! */
+html[data-ui-theme="tet-2027"] .tina-web {
+  background-color: var(--tw-bg);
+  background-image:
+    radial-gradient(ellipse 56% 34% at 88% 0%, color-mix(in srgb, var(--tet-gold) 9%, transparent), transparent 72%),
+    radial-gradient(ellipse 46% 36% at 12% 100%, color-mix(in srgb, var(--tet-crimson) 6%, transparent), transparent 74%);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-main,
+html[data-ui-theme="tet-2027"] .tina-web-home {
+  position: relative;
+}
+
+/* Override Home's default green top-left radial wash & green hairline in tina-web.css:4994 */
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-home {
+  background-color: var(--tw-bg);
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent 4%,
+      rgba(217, 119, 6, 0.24) 28%,
+      rgba(185, 28, 28, 0.14) 56%,
+      transparent 96%
+    ),
+    radial-gradient(
+      ellipse 62% 40% at 16% -8%,
+      rgba(217, 119, 6, 0.09) 0%,
+      rgba(185, 28, 28, 0.045) 46%,
+      transparent 76%
+    );
+  background-size: 100% 1px, 100% 100%;
+  background-position: top center, center;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-home {
+  background-color: var(--tw-bg);
+  background-image:
+    radial-gradient(
+      ellipse 62% 40% at 16% -8%,
+      rgba(245, 158, 11, 0.1) 0%,
+      rgba(220, 38, 38, 0.06) 46%,
+      transparent 76%
+    );
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-sidebar:not(.mobile-open) {
+  position: relative;
+  z-index: 3;
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-sidebar {
+  background: color-mix(in srgb, var(--tw-chrome) 92%, var(--tet-paper-warm));
+  border-right-color: var(--tet-line);
+}
+
+/* Hairline gold accent under TopBar + lantern host (z-index 18 stays above Ask Tina topbar 15) */
+html[data-ui-theme="tet-2027"] .tina-web-topbar {
+  position: relative;
+  z-index: 18;
+  overflow: visible;
+  background: color-mix(in srgb, var(--tw-chrome) 92%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--tet-gold) 30%, var(--tet-line));
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--tet-gold) 52%, transparent) 24%,
+    color-mix(in srgb, var(--tet-crimson) 36%, transparent) 52%,
+    color-mix(in srgb, var(--tet-gold) 52%, transparent) 80%,
+    transparent 100%
+  );
+}
+
+/* Sidebar active nav item & sliding pill — warm crimson + gold hairline (zero green tint) */
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-nav-item.active,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-nav-subitem.active,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web-rail-popover-item.active,
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-nav-item.active,
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-nav-subitem.active,
+html[data-ui-theme="tet-2027"] .tina-web-rail-popover-item.active {
+  background: var(--tet-crimson-soft);
+  color: var(--tw-mint);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-nav-primary .tina-web-nav-item.active,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-nav-primary .tina-web-nav-item.active:hover,
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-nav-primary .tina-web-nav-item.active {
+  background: transparent;
+  color: var(--tet-crimson);
+  font-weight: 600;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-nav-primary .tina-web-nav-item.active {
+  color: #fde68a;
+}
+
+html[data-ui-theme="tet-2027"] .tina-web .u417-pl.u417-pl-nav,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .u417-pl.u417-pl-nav {
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.1) 0%, rgba(217, 119, 6, 0.08) 100%);
+  box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.24);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .u417-pl.u417-pl-nav {
+  background: linear-gradient(90deg, rgba(220, 38, 38, 0.24) 0%, rgba(245, 158, 11, 0.14) 100%);
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.28);
+}
+
+/* Primary CTAs — Crimson (#B91C1C) with antique-gold trim & subtle shimmer on hover */
+html[data-ui-theme="tet-2027"] .tina-web-topbar .u010 .u010-grp {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, var(--tet-crimson) 0%, var(--tet-crimson-deep) 100%);
+  border: 1px solid color-mix(in srgb, var(--tet-gold) 62%, var(--tet-crimson-deep));
+  box-shadow:
+    0 1px 0 rgba(253, 230, 138, 0.28) inset,
+    0 4px 14px -6px rgba(185, 28, 28, 0.55);
+  transition: box-shadow 180ms ease, border-color 180ms ease, filter 180ms ease;
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-topbar .u010 .u010-grp:hover {
+  border-color: var(--tet-gold);
+  box-shadow:
+    0 1px 0 rgba(253, 230, 138, 0.44) inset,
+    0 6px 22px -6px rgba(217, 119, 6, 0.52),
+    0 0 0 1px color-mix(in srgb, var(--tet-gold) 38%, transparent);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-topbar .u010 .u010-main,
+html[data-ui-theme="tet-2027"] .tina-web-topbar .u010 .u010-caret {
+  color: #fffdf9;
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-topbar .u010 .u010-div {
+  background: rgba(253, 230, 138, 0.34);
+}
+
+/* Home primary buttons & section actions */
+html[data-ui-theme="tet-2027"] .tina-web-btn-primary,
+html[data-ui-theme="tet-2027"] .meeting-capture-add,
+html[data-ui-theme="tet-2027"] .tina-web .u005-cta,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .u005-cta {
+  background: linear-gradient(135deg, var(--tet-crimson) 0%, var(--tet-crimson-deep) 100%);
+  color: #fffdf9;
+  border: 1px solid color-mix(in srgb, var(--tet-gold) 58%, var(--tet-crimson-deep));
+  box-shadow:
+    0 10px 22px -10px rgba(185, 28, 28, 0.48),
+    inset 0 1px 0 rgba(253, 230, 138, 0.28);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-btn-primary:hover,
+html[data-ui-theme="tet-2027"] .meeting-capture-add:not(:disabled):hover,
+html[data-ui-theme="tet-2027"] .tina-web .u005-cta:hover:not(:disabled),
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .u005-cta:hover:not(:disabled) {
+  border-color: var(--tet-gold);
+  box-shadow:
+    0 12px 26px -10px rgba(217, 119, 6, 0.5),
+    inset 0 1px 0 rgba(253, 230, 138, 0.42);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-modal.u295-modal,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-modal.u295-modal {
+  background:
+    radial-gradient(70% 130px at 14% 0%, color-mix(in srgb, var(--tet-gold) 12%, transparent), transparent 72%),
+    var(--ux-surface);
+  border-color: color-mix(in srgb, var(--tet-gold) 36%, var(--tet-line));
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-section-action:hover {
+  border-color: color-mix(in srgb, var(--tet-gold) 58%, var(--tet-line));
+  color: var(--tet-crimson);
+  background: color-mix(in srgb, var(--tet-gold) 9%, var(--tw-card));
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web-section-action:hover {
+  color: #fde68a;
+}
+
+/* ── Spotlight Personal Assistant Cards (.u228-hc & .u228-hin) — Warm Gold Candlelight ── */
+html[data-ui-theme="tet-2027"][data-theme="light"] .u228-hc {
+  background:
+    radial-gradient(
+      210px circle at var(--cx, -500px) var(--cy, -500px),
+      rgba(217, 119, 6, calc(var(--o, 0) * 0.9)),
+      rgba(185, 28, 28, calc(var(--o, 0) * 0.42)) 44%,
+      transparent 72%
+    ),
+    rgba(180, 83, 9, 0.16);
+  box-shadow: 0 8px 22px -14px rgba(120, 53, 15, 0.18), 0 1px 2px rgba(120, 53, 15, 0.06);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .u228-hc:hover {
+  box-shadow: 0 14px 30px -14px rgba(180, 83, 9, 0.28), 0 2px 8px rgba(185, 28, 28, 0.08);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .u228-hin {
+  background:
+    radial-gradient(
+      260px circle at var(--cx, -500px) var(--cy, -500px),
+      rgba(217, 119, 6, calc(var(--o, 0) * 0.09)),
+      transparent 62%
+    ),
+    #fffdf9;
+  box-shadow: inset 0 1px 0 rgba(255, 253, 249, 0.95);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .u228-hc {
+  background:
+    radial-gradient(
+      210px circle at var(--cx, -500px) var(--cy, -500px),
+      rgba(245, 158, 11, calc(var(--o, 0) * 0.95)),
+      rgba(220, 38, 38, calc(var(--o, 0) * 0.5)) 44%,
+      transparent 72%
+    ),
+    rgba(245, 158, 11, 0.18);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .u228-hin {
+  background:
+    radial-gradient(
+      260px circle at var(--cx, -500px) var(--cy, -500px),
+      rgba(245, 158, 11, calc(var(--o, 0) * 0.12)),
+      transparent 62%
+    ),
+    linear-gradient(180deg, rgba(34, 21, 19, 0.96) 0%, rgba(22, 14, 13, 0.98) 100%);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-pa-icon.teal {
+  background: color-mix(in srgb, var(--tet-crimson) 12%, var(--tw-card));
+  color: var(--tet-crimson);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-pa-icon.rose {
+  background: color-mix(in srgb, var(--tet-gold) 15%, var(--tw-card));
+  color: var(--tet-gold-deep);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-pa-icon.sage {
+  background: color-mix(in srgb, #991b1b 10%, var(--tet-paper-warm));
+  color: var(--tet-crimson-deep);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web-pa-icon.teal,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web-pa-icon.rose,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web-pa-icon.sage {
+  color: #fde68a;
+}
+
+/* ── Sliding Tabs (Recent / Upcoming / Live & Meetings filter bar) ────────── */
+html[data-ui-theme="tet-2027"] .u039-tabs,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-meetings-controls .u039-tabs {
+  background: var(--tet-paper-warm);
+  box-shadow: inset 0 0 0 1px var(--tet-line);
+}
+
+html[data-ui-theme="tet-2027"] .u039-pill,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-meetings-controls .u039-pill {
+  background: linear-gradient(180deg, var(--tet-crimson) 0%, var(--tet-crimson-deep) 100%);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--tet-gold) 48%, transparent),
+    0 3px 10px -4px rgba(153, 27, 27, 0.45);
+}
+
+html[data-ui-theme="tet-2027"] .u039-tab[aria-selected="true"],
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-meetings-controls .u039-tab[aria-selected="true"] {
+  color: #fffdf9;
+}
+
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-meetings-controls .u039-tab[aria-selected="true"] .u039-count {
+  color: rgba(255, 253, 249, 0.85);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-search-box:focus-within {
+  border-color: color-mix(in srgb, var(--tet-gold) 65%, var(--tet-crimson));
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ws-live-dot {
+  background: var(--tet-crimson);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-status-pill.brief-ready {
+  background: rgba(185, 28, 28, 0.09);
+  color: #991b1b;
+  border-color: rgba(217, 119, 6, 0.32);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-channels,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-channels {
+  background: color-mix(in srgb, var(--tw-chrome) 94%, var(--tet-paper-warm));
+  border-right-color: var(--tet-line);
+}
+
+/* Dark & Light mode harmonizer for hardcoded mint rgba(145, 215, 190, ...) borders/chips */
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-search-box:focus-within,
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-search-trigger:hover,
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-btn-ghost:hover:not(:disabled),
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-ask-scope-trigger:hover {
+  border-color: color-mix(in srgb, var(--tet-gold) 52%, var(--tet-line));
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-ws-avatar,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-filter-btn.active,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-status-pill.brief-ready,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-ask-topbar-scope,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-ask-scope-trigger.active,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-ask-slash-btn,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-ask-queue-btn,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-commit-pill,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-op-chip,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-msg-stopped-continue,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-filter-chip,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-admin-chip,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-routines-badge,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-ext-badge,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-ext-banner,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-dev-link,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-live-pill {
+  background: rgba(220, 38, 38, 0.18);
+  border-color: rgba(245, 158, 11, 0.34);
+  color: #fde68a;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-session-row.active .tina-web-session-kind-icon {
+  color: #fde68a;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-session-row.active .tina-web-session-kind-icon {
+  color: #991b1b;
+}
+
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-btn-ghost.active,
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-ws-row.selected {
+  border-color: color-mix(in srgb, var(--tet-gold) 52%, transparent);
+  background: var(--tet-crimson-soft);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ws-avatar {
+  border-color: rgba(217, 119, 6, 0.3);
+  background: rgba(185, 28, 28, 0.09);
+  color: #991b1b;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-filter-btn.active {
+  border-color: rgba(217, 119, 6, 0.44);
+  background: rgba(185, 28, 28, 0.09);
+  color: #991b1b;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-platform-live-dot {
+  background: var(--tet-crimson);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web-embedded-surface,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web-detail {
+  --accent: var(--tet-crimson);
+  --brand: var(--tet-crimson);
+  --brand-hover: var(--tet-crimson-deep);
+  --accentbg: var(--tet-crimson-soft);
+  --on-accent: #fffdf9;
+  --on-brand: #fffdf9;
+  --focus: var(--tet-gold);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web-embedded-surface,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web-detail {
+  --accent: #fbbf24;
+  --brand: var(--tet-crimson);
+  --brand-hover: var(--tet-crimson-deep);
+  --accentbg: rgba(220, 38, 38, 0.22);
+  --on-accent: #1f1412;
+  --on-brand: #fffdf9;
+  --focus: #f59e0b;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web-settings-item.active,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web-settings-item.active:hover {
+  background: var(--tet-crimson-soft);
+  color: var(--tet-crimson);
+}
+
+/* ── Ask Tina Warm Festival Polish (Zero Green/Teal Residual in Light & Dark) ─ */
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-ask-blur-bg::before,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-blur-bg::before {
+  background: radial-gradient(
+    ellipse 62% 58% at 50% 50%,
+    rgba(217, 119, 6, 0.13) 0%,
+    rgba(185, 28, 28, 0.08) 48%,
+    transparent 76%
+  );
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-blur-bg::after {
+  background: radial-gradient(
+    ellipse 58% 58% at 50% 50%,
+    rgba(251, 113, 133, 0.1) 0%,
+    transparent 72%
+  );
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-main[data-empty]:not([data-home-panel]) .tina-web-ask-form,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-form {
+  background: rgba(255, 253, 249, 0.94);
+  border-color: var(--tet-line-strong);
+  box-shadow: 0 12px 30px -14px rgba(120, 53, 15, 0.16);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-main[data-empty]:not([data-home-panel]) .tina-web-ask-form:focus-within,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-form:focus-within {
+  border-color: rgba(217, 119, 6, 0.65);
+  box-shadow: 0 12px 32px -12px rgba(180, 83, 9, 0.18), 0 0 0 3px rgba(217, 119, 6, 0.14);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-ask-form:focus-within {
+  border-color: rgba(245, 158, 11, 0.56);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.42), 0 0 0 3px rgba(220, 38, 38, 0.2);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-form.is-drag-over {
+  border-color: rgba(185, 28, 28, 0.68);
+  background: rgba(217, 119, 6, 0.06);
+  box-shadow: 0 12px 32px rgba(120, 53, 15, 0.14), 0 0 0 3px rgba(217, 119, 6, 0.18);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-drop-overlay {
+  background: rgba(250, 247, 242, 0.94);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-drop-badge,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-topbar-scope,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-commit-pill,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-op-chip,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-slash-btn,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-scope-trigger.active,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-queue-btn,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-msg-stopped-continue,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-msg-action-btn.is-confirmed,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-msg-user-btn.is-confirmed {
+  background: rgba(185, 28, 28, 0.09);
+  border-color: rgba(217, 119, 6, 0.34);
+  color: #991b1b;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-topbar-scope button,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-slash-btn code,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-msg-more-item.is-active,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-session-row.active {
+  color: #991b1b;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-scope-option.selected {
+  background: rgba(185, 28, 28, 0.1);
+  color: #991b1b;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-msg-context-link:hover {
+  background: rgba(217, 119, 6, 0.1);
+  border-color: rgba(217, 119, 6, 0.42);
+  color: #991b1b;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-msg.user .tina-web-msg-bubble {
+  background: #f3ece0;
+  border-color: #e4d5c0;
+  color: var(--tet-ink);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-agent-prose {
+  --accent: var(--tet-crimson);
+  --accentbg: var(--tet-crimson-soft);
+  --green: var(--tet-crimson-deep);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-ask-send-btn {
+  background: linear-gradient(180deg, var(--tet-crimson) 0%, var(--tet-crimson-deep) 100%);
+  box-shadow: 0 2px 12px rgba(185, 28, 28, 0.36);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-ask-send-btn:hover:not(:disabled) {
+  box-shadow: 0 4px 16px rgba(217, 119, 6, 0.44);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-scroll-down.has-unread,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-scroll-down:hover {
+  border-color: rgba(217, 119, 6, 0.48);
+  color: #991b1b;
+}
+
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-ask-scroll-dot {
+  background: var(--tet-crimson);
+}
+
+/* Lucian Voice Orb fallback & Dynamic Island avatar */
+html[data-ui-theme="tet-2027"] .u458-fallback {
+  color: var(--tet-crimson);
+}
+
+html[data-ui-theme="tet-2027"] .u459-av {
+  background: linear-gradient(150deg, #b91c1c, #d97706);
+}
+
+/* ── "All caught up!" Badge — Warm Paper & Gold (zero mint tint) ──────────── */
+html[data-ui-theme="tet-2027"] .tina-web .tina-web-caught-up > span,
+html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-caught-up > span {
+  border-color: color-mix(in srgb, var(--tet-gold) 42%, var(--tet-line));
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.07) 0%, rgba(217, 119, 6, 0.1) 100%);
+  color: var(--tet-crimson-deep);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-web .tina-web-caught-up > span {
+  color: #fde68a;
+  background: linear-gradient(90deg, rgba(220, 38, 38, 0.22) 0%, rgba(245, 158, 11, 0.16) 100%);
+  border-color: rgba(245, 158, 11, 0.36);
+}
+
+/* ── Home Composer Rotating Glow Frame (.u233-bx) — Crimson + Gold + Peach ── */
+html[data-ui-theme="tet-2027"] .u233-bx,
+html[data-ui-theme="tet-2027"][data-theme="light"] .u233-bx {
+  background:
+    conic-gradient(
+      from var(--u233-a, 0deg),
+      color-mix(in srgb, var(--tet-crimson) 56%, var(--tet-line-strong)) 0deg,
+      color-mix(in srgb, var(--tet-gold) 52%, var(--tet-line-strong)) 85deg,
+      color-mix(in srgb, #fb7185 38%, var(--tet-line-strong)) 160deg,
+      var(--tet-line) 245deg,
+      color-mix(in srgb, var(--tet-crimson) 56%, var(--tet-line-strong)) 360deg
+    );
+  box-shadow: 0 10px 26px -18px rgba(153, 27, 27, 0.24), 0 1px 2px rgba(120, 53, 15, 0.06);
+}
+
+html[data-ui-theme="tet-2027"] .u233-bx:hover,
+html[data-ui-theme="tet-2027"] .u233-bx:focus-within,
+html[data-ui-theme="tet-2027"][data-theme="light"] .u233-bx:hover,
+html[data-ui-theme="tet-2027"][data-theme="light"] .u233-bx:focus-within {
+  background:
+    conic-gradient(
+      from var(--u233-a, 0deg),
+      var(--tet-crimson),
+      var(--tet-gold),
+      #fb7185,
+      var(--tet-crimson)
+    );
+  box-shadow: 0 14px 34px -18px rgba(185, 28, 28, 0.32), 0 2px 10px -4px rgba(217, 119, 6, 0.24);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-settings-card,
+html[data-ui-theme="tet-2027"] .tina-web-feed-row {
+  border-color: var(--tet-line);
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-feed-row:hover {
+  border-color: color-mix(in srgb, var(--tet-gold) 56%, var(--tet-line));
+  box-shadow: 0 8px 24px -14px rgba(180, 83, 9, 0.22);
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-greeting {
+  letter-spacing: -0.025em;
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-theme-option.selected {
+  border-color: var(--tet-gold);
+  background: color-mix(in srgb, var(--tet-crimson) 8%, var(--tw-card));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tet-gold) 40%, transparent);
+}
+
+/* ── Public Landing Page (.tina-landing & .cmf-page footer) under Tết 2027 ── */
+html[data-ui-theme="tet-2027"] .tina-landing {
+  --lp-bg: #faf7f2;
+  --lp-bg-2: #f2eadc;
+  --lp-card: #fffdf9;
+  --lp-ink: #1f1412;
+  --lp-ink-2: #3b2a26;
+  --lp-teal: #b91c1c;
+  --lp-lime: #b91c1c;
+  --lp-lime-hover: #991b1b;
+  --lp-lime-soft: #fde68a;
+  --lp-ink-on-lime: #fffdf9;
+  --lp-line: #e4d7c3;
+  --lp-line-2: #d3bfa1;
+  --lp-muted: #614e47;
+  --lp-muted-2: #8a756b;
+  --lp-orange: #d97706;
+  --lp-sans: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  --lp-serif: "Newsreader", Georgia, "Times New Roman", serif;
+  --landing-paper: #faf7f2;
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing-ux,
+html[data-ui-theme="tet-2027"] .tina-landing-ux .ux {
+  --ux-accent: #b91c1c;
+  --ux-accent-2: #d97706;
+  --ux-accent-soft: rgba(185, 28, 28, 0.1);
+  --ux-mint: #d97706;
+  --ux-grad: linear-gradient(120deg, #b91c1c, #d97706 55%, #f59e0b);
+}
+
+html[data-ui-theme="tet-2027"]:has(.tina-landing),
+html[data-ui-theme="tet-2027"]:has(.tina-landing) body {
+  background: #faf7f2;
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing header {
+  border-bottom-color: color-mix(in srgb, #d97706 28%, #e4d7c3);
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing .cmf-page {
+  --paper: #faf7f2;
+  --panel: #f7efe2;
+  --ink: #2c1512;
+  --ink-60: rgba(44, 21, 18, 0.72);
+  --green: #b91c1c;
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing .cmf__texture {
+  background:
+    radial-gradient(54% 66% at 18% 72%, rgba(185, 28, 28, 0.36) 0%, rgba(217, 119, 6, 0.22) 44%, transparent 74%),
+    radial-gradient(52% 60% at 54% 88%, rgba(251, 191, 36, 0.34) 0%, rgba(253, 230, 138, 0.2) 48%, transparent 76%),
+    radial-gradient(46% 54% at 86% 62%, rgba(244, 63, 94, 0.24) 0%, rgba(254, 205, 211, 0.18) 52%, transparent 78%),
+    radial-gradient(64% 48% at 34% 26%, rgba(254, 243, 199, 0.42) 0%, transparent 72%);
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing .cmf__link:hover {
+  color: #b91c1c;
+}
+
+/* Harmonize Landing interactive cards (Knowledge Graph, Automation Flow, Bento) + Task Checklist & Mention pill */
+html[data-ui-theme="tet-2027"] .tina-landing .tina-kg-title small::before {
+  background: #d97706;
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing .tina-kg-badge {
+  border-color: rgba(217, 119, 6, 0.36);
+  background: rgba(185, 28, 28, 0.08) !important;
+  color: #991b1b !important;
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing .tina-kg-card button.tina-kg-zbtn:hover {
+  background: rgba(185, 28, 28, 0.1);
+  color: #b91c1c;
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing .tina-kg-card button.tina-kg-zbtn:focus-visible {
+  outline-color: #d97706;
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing .u201-ms {
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.38);
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing .u201-ft {
+  background: linear-gradient(90deg, #b91c1c, #d97706);
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing .u214-badge {
+  color: #991b1b;
+  border-color: rgba(217, 119, 6, 0.38);
+}
+
+html[data-ui-theme="tet-2027"] .tina-landing .u214-av i:nth-child(1) {
+  background: #b91c1c;
+}
+
+html[data-ui-theme="tet-2027"] .u093-bar i {
+  background: linear-gradient(90deg, #b91c1c, #d97706 60%, #fbbf24);
+}
+
+html[data-ui-theme="tet-2027"] .u093-bdg {
+  background: linear-gradient(140deg, #b91c1c, #d97706 55%, #fbbf24);
+}
+
+html[data-ui-theme="tet-2027"] .u451-mirror-pill[data-kind="schedule"] {
+  --pill-c: light-dark(#b45309, #fbbf24);
+}
+
+html[data-ui-theme="tet-2027"] .tina-login-shell {
+  background-image:
+    radial-gradient(ellipse 60% 45% at 22% 10%, rgba(185, 28, 28, 0.2), transparent 72%),
+    radial-gradient(ellipse 48% 40% at 84% 85%, rgba(217, 119, 6, 0.14), transparent 70%);
+}
+
+html[data-ui-theme="tet-2027"] .tina-login-logo,
+html[data-ui-theme="tet-2027"] .tina-login-claim-pill,
+html[data-ui-theme="tet-2027"] .tina-login-card-badge,
+html[data-ui-theme="tet-2027"] .tina-login-prompt-card {
+  border-color: color-mix(in srgb, var(--tet-gold) 36%, transparent);
+}
+
+html[data-ui-theme="tet-2027"] .tina-login-glow {
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.5), rgba(217, 119, 6, 0.42), rgba(253, 230, 138, 0.35));
+}
+
+/* ==========================================================================
+   Decorative Components (Header Lanterns · Đông Sơn Drum · Hero Motifs · Petals)
+   ========================================================================== */
+
+/* 1. Hanging Header Lanterns:
+   - App topbar: inline flex slot to the left of Capture so it NEVER collides with buttons or docked panels.
+   - Landing navbar: suspended cleanly below the sticky nav edge. */
+.tet-header-lanterns {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 3px;
+  pointer-events: none;
+  user-select: none;
+  z-index: 6;
+}
+
+.tet-header-lanterns--app {
+  position: relative;
+  flex: none;
+  height: 40px;
+  padding: 0 2px;
+  margin-right: 2px;
+  overflow: visible;
+  align-self: flex-start;
+}
+
+.tet-header-lanterns--app .tet-lantern--lg {
+  margin-top: -1px;
+}
+
+.tet-header-lanterns--app .tet-lantern--sm {
+  margin-top: -1px;
+}
+
+.tet-header-lanterns--landing {
+  position: absolute;
+  right: 24px;
+  top: calc(100% - 1px);
+  gap: 5px;
+}
+
+@media (max-width: 900px) {
+  .tet-header-lanterns--landing {
+    right: 10px;
+  }
+}
+
+@media (max-width: 640px) {
+  .tet-header-lanterns {
+    display: none;
+  }
+}
+
+@keyframes tetLanternSwayA {
+  0%, 100% { transform: rotate(-2.8deg); }
+  50% { transform: rotate(2.8deg); }
+}
+
+@keyframes tetLanternSwayB {
+  0%, 100% { transform: rotate(2.4deg); }
+  50% { transform: rotate(-2.6deg); }
+}
+
+.tet-lantern {
+  transform-origin: top center;
+  filter: drop-shadow(0 4px 8px rgba(185, 28, 28, 0.22));
+  will-change: transform;
+}
+
+.tet-lantern--lg {
+  animation: tetLanternSwayA 5.2s ease-in-out infinite;
+}
+
+.tet-lantern--sm {
+  animation: tetLanternSwayB 6.4s ease-in-out infinite;
+  margin-top: -1px;
+}
+
+.tet-header-lanterns.is-static .tet-lantern {
+  animation: none;
+}
+
+/* 2. Hero Corner Blossom Branch, Auspicious Cloud & Trống Đồng Đông Sơn Medallion */
+.tet-hero-decor {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  z-index: 0;
+}
+
+@keyframes tetDrumSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.tet-dong-son-drum {
+  position: absolute;
+  top: -72px;
+  left: -68px;
+  width: min(340px, 42vw);
+  height: auto;
+  opacity: 0.075;
+  animation: tetDrumSpin 120s linear infinite;
+  will-change: transform;
+}
+
+.tet-hero-decor.is-static .tet-dong-son-drum {
+  animation: none;
+}
+
+.tet-hero-branch {
+  position: absolute;
+  top: 4px;
+  right: -10px;
+  width: min(360px, 44vw);
+  height: auto;
+  opacity: 0.13;
+}
+
+.tet-hero-cloud {
+  position: absolute;
+  bottom: -4px;
+  left: -14px;
+  width: min(310px, 42vw);
+  height: auto;
+  opacity: 0.11;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tet-dong-son-drum {
+  opacity: 0.11;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tet-hero-branch,
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tet-hero-cloud {
+  opacity: 0.15;
+}
+
+.tet-hero-decor--home {
+  height: 300px;
+}
+
+html[data-ui-theme="tet-2027"] .tina-web-home-inner {
+  position: relative;
+  z-index: 1;
+}
+
+/* 3. Refined Bilingual "Chúc Mừng Năm Mới 2027 · Đinh Mùi ✦ Happy Lunar New Year" Badge */
+@keyframes tetGoldSheen {
+  0%, 72%, 100% { transform: translateX(-140%) skewX(-20deg); opacity: 0; }
+  82% { opacity: 0.55; }
+  94% { transform: translateX(260%) skewX(-20deg); opacity: 0; }
+}
+
+.tet-greeting-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 5px 13px 5px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--tet-gold, #d97706) 50%, transparent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--tet-crimson, #b91c1c) 9%, var(--tet-paper-bright, #fffdf9)) 0%,
+    color-mix(in srgb, var(--tet-gold, #d97706) 11%, var(--tet-paper-bright, #fffdf9)) 100%
+  );
+  color: var(--tet-crimson-deep, #991b1b);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.25;
+  box-shadow: 0 2px 10px -4px rgba(180, 83, 9, 0.22);
+  overflow: visible;
+  cursor: pointer;
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 160ms ease;
+}
+
+.tet-greeting-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tet-greeting-sheen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(254, 243, 199, 0.65), transparent);
+  width: 38%;
+  animation: tetGoldSheen 7.5s ease-in-out infinite;
+}
+
+.tet-greeting-badge.is-static .tet-greeting-sheen {
+  display: none;
+}
+
+.tet-greeting-badge:hover {
+  border-color: var(--tet-gold, #d97706);
+  box-shadow: 0 4px 16px -4px rgba(217, 119, 6, 0.34);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tet-greeting-badge {
+  color: #fde68a;
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.28) 0%, rgba(217, 119, 6, 0.2) 100%);
+  border-color: rgba(245, 158, 11, 0.44);
+}
+
+.tet-greeting-seal {
+  display: inline-flex;
+  flex: none;
+}
+
+.tet-greeting-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tet-greeting-sep {
+  color: var(--tet-gold, #d97706);
+  font-size: 10px;
+  flex: none;
+}
+
+.tet-greeting-sub {
+  font-weight: 500;
+  font-size: 11.5px;
+  color: var(--tet-gold-deep, #b45309);
+  white-space: nowrap;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tet-greeting-sub {
+  color: #fcd34d;
+}
+
+@media (max-width: 580px) {
+  .tet-greeting-badge {
+    gap: 6px;
+    padding: 4px 10px 4px 5px;
+    font-size: 11.5px;
+  }
+  .tet-greeting-sep,
+  .tet-greeting-sub {
+    display: none;
+  }
+}
+
+.tet-greeting-blossom {
+  display: inline-flex;
+  flex: none;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tet-greeting-badge:hover .tet-greeting-blossom {
+  transform: rotate(72deg);
+}
+
+/* Click-for-sparkle micro celebration */
+@keyframes tetSparklePop {
+  0% {
+    transform: translate(-50%, -50%) scale(0.3) rotate(0deg);
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate(calc(-50% + var(--sx, 0px)), calc(-50% + var(--sy, -20px))) scale(1.1) rotate(90deg);
+    opacity: 0;
+  }
+}
+
+.tet-sparkle-burst {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.tet-sparkle-burst i {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  background: var(--sc, #f59e0b);
+  clip-path: polygon(50% 0%, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0% 50%, 38% 38%);
+  animation: tetSparklePop 760ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* 4. Gentle Falling Petals + Floating Golden Ambient Motes */
+.tet-petals-layer {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  z-index: 1;
+}
+
+@keyframes tetPetalFall {
+  0% {
+    transform: translate3d(0, -8vh, 0) rotate(0deg);
+    opacity: 0;
+  }
+  10% {
+    opacity: var(--tet-op, 0.55);
+  }
+  50% {
+    transform: translate3d(var(--tet-drift, 24px), 50vh, 0) rotate(170deg);
+    opacity: var(--tet-op, 0.55);
+  }
+  90% {
+    opacity: calc(var(--tet-op, 0.55) * 0.75);
+  }
+  100% {
+    transform: translate3d(calc(var(--tet-drift, 24px) * -0.45), 108vh, 0) rotate(340deg);
+    opacity: 0;
+  }
+}
+
+.tet-petal {
+  position: absolute;
+  top: -16px;
+  display: block;
+  will-change: transform, opacity;
+  animation: tetPetalFall var(--tet-dur, 18s) linear var(--tet-delay, 0s) infinite;
+}
+
+@keyframes tetMoteRise {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.6);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.45;
+  }
+  80% {
+    opacity: 0.3;
+  }
+  100% {
+    transform: translate3d(18px, -42vh, 0) scale(1.1);
+    opacity: 0;
+  }
+}
+
+.tet-golden-mote {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fde047 0%, rgba(217, 119, 6, 0.55) 65%, transparent 100%);
+  will-change: transform, opacity;
+  animation: tetMoteRise var(--mote-dur, 16s) ease-in-out var(--mote-delay, 0s) infinite;
+}
+
+/* 5. Left Sidebar Scalable Theme Switcher + Popover */
+.tina-sidebar-theme-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tw-text-2);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.tina-sidebar-theme-btn:hover,
+.tina-sidebar-theme-btn.is-open {
+  background: color-mix(in srgb, var(--tw-text) 6%, transparent);
+  color: var(--tw-text);
+}
+
+.tina-sidebar-theme-btn.is-tet {
+  border-color: color-mix(in srgb, var(--tet-gold, #d97706) 34%, transparent);
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.06) 0%, rgba(217, 119, 6, 0.08) 100%);
+  color: var(--tet-crimson-deep, #991b1b);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-sidebar-theme-btn.is-tet {
+  color: #fde68a;
+  background: linear-gradient(90deg, rgba(220, 38, 38, 0.2) 0%, rgba(245, 158, 11, 0.14) 100%);
+}
+
+.tina-sidebar-theme-btn.is-tet:hover {
+  border-color: var(--tet-gold, #d97706);
+}
+
+.tina-web-sidebar.collapsed .tina-sidebar-theme-btn {
+  justify-content: center;
+  padding: 0;
+}
+
+.tina-sidebar-theme-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+}
+
+.tina-sidebar-theme-copy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tina-sidebar-theme-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tina-sidebar-theme-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--tw-line);
+  background: var(--tw-card);
+  color: var(--tw-text-2);
+  flex: none;
+}
+
+.tina-sidebar-theme-btn.is-tet .tina-sidebar-theme-pill {
+  border-color: rgba(217, 119, 6, 0.48);
+  background: rgba(185, 28, 28, 0.1);
+  color: #991b1b;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-sidebar-theme-btn.is-tet .tina-sidebar-theme-pill {
+  color: #fde68a;
+  background: rgba(220, 38, 38, 0.28);
+}
+
+.tina-sidebar-theme-chevron {
+  flex: none;
+  opacity: 0.65;
+  transition: transform 180ms ease;
+}
+
+.tina-sidebar-theme-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.tina-theme-popover {
+  position: fixed;
+  z-index: 160;
+  border-radius: 14px;
+  border: 1px solid var(--tw-line-strong);
+  background: var(--tw-card);
+  color: var(--tw-text);
+  box-shadow:
+    0 18px 42px -12px rgba(0, 0, 0, 0.34),
+    0 4px 12px -4px rgba(0, 0, 0, 0.14);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+html[data-ui-theme="tet-2027"] .tina-theme-popover {
+  border-color: color-mix(in srgb, var(--tet-gold) 44%, var(--tet-line));
+  box-shadow:
+    0 18px 42px -12px rgba(120, 53, 15, 0.28),
+    0 4px 12px -4px rgba(185, 28, 28, 0.12);
+}
+
+.tina-theme-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 2px;
+}
+
+.tina-theme-popover-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--tw-text-3);
+}
+
+.tina-theme-popover-count {
+  font-size: 11px;
+  color: var(--tw-text-4);
+}
+
+.tina-theme-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tina-theme-popover-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 9px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.tina-theme-popover-item:hover {
+  background: var(--tw-raised);
+}
+
+.tina-theme-popover-item.is-active {
+  background: color-mix(in srgb, var(--tw-mint) 10%, var(--tw-card));
+  border-color: color-mix(in srgb, var(--tw-mint) 36%, transparent);
+}
+
+.tina-theme-popover-item.is-tet.is-active {
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.09) 0%, rgba(217, 119, 6, 0.1) 100%);
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+.tina-theme-popover-emblem {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: var(--tw-raised);
+  color: var(--tw-text-2);
+}
+
+.tina-theme-popover-item.is-tet .tina-theme-popover-emblem {
+  background: rgba(185, 28, 28, 0.1);
+}
+
+.tina-theme-popover-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tina-theme-popover-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tw-text);
+}
+
+.tina-theme-popover-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--tw-raised);
+  color: var(--tw-text-3);
+}
+
+.tina-theme-popover-item.is-tet .tina-theme-popover-badge {
+  background: rgba(217, 119, 6, 0.15);
+  color: #b45309;
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-theme-popover-item.is-tet .tina-theme-popover-badge {
+  color: #fde68a;
+}
+
+.tina-theme-popover-sub {
+  font-size: 11px;
+  color: var(--tw-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tina-theme-popover-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.tina-theme-popover-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.tina-theme-popover-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  display: block;
+}
+
+.tina-theme-popover-check {
+  color: var(--tw-mint);
+}
+
+.tina-theme-popover-effects {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 9px;
+  border-top: 1px solid var(--tw-line-soft);
+}
+
+.tina-theme-popover-effects-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tw-text-2);
+}
+
+.tina-theme-popover-footer {
+  width: 100%;
+  padding: 7px 9px;
+  border-top: 1px solid var(--tw-line-soft);
+  border-radius: 0 0 8px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tw-text-3);
+  text-align: left;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.tina-theme-popover-footer:hover {
+  color: var(--tw-mint);
+  background: var(--tw-raised);
+}
+
+/* 6. Compact Header Quick Toggle Pill (used on public Landing page) */
+.tet-quick-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--tw-line, #d8d3c4);
+  background: color-mix(in srgb, var(--tw-card, #ffffff) 78%, transparent);
+  color: var(--tw-text-2, #4b3934);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+
+.tet-quick-toggle:hover {
+  border-color: #d97706;
+  color: #b91c1c;
+  background: rgba(217, 119, 6, 0.08);
+}
+
+.tet-quick-toggle.is-compact {
+  height: 32px;
+  padding: 0 11px;
+  border-color: var(--lp-line-2, #c6c0ad);
+  background: var(--lp-card, #fffdf9);
+  color: var(--lp-ink-2, #1a1c19);
+}
+
+.tet-quick-toggle.is-compact.is-active {
+  border-color: #d97706;
+  color: #991b1b;
+  background: linear-gradient(180deg, #fff8ee 0%, #fef0dc 100%);
+}
+
+.tet-quick-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (max-width: 720px) {
+  .tet-quick-toggle-label {
+    display: none;
+  }
+  .tet-quick-toggle {
+    padding: 0 8px;
+  }
+}
+
+/* ==========================================================================
+   Settings -> Themes Showcase Gallery (.tina-themes-*)
+   ========================================================================== */
+
+.tina-themes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 760px) {
+  .tina-themes-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.tina-theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--tw-line);
+  background: var(--tw-card);
+  text-align: left;
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.tina-theme-card:hover {
+  border-color: var(--tw-line-strong);
+  transform: translateY(-1px);
+}
+
+.tina-theme-card.is-selected {
+  border-color: var(--tw-mint);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tw-mint) 35%, transparent), 0 10px 26px -14px rgba(0, 0, 0, 0.25);
+}
+
+.tina-theme-card--tet.is-selected {
+  border-color: #d97706;
+  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.45), 0 12px 28px -14px rgba(185, 28, 28, 0.35);
+}
+
+.tina-theme-mockup {
+  position: relative;
+  height: 112px;
+  border-radius: 10px;
+  overflow: hidden;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border: 1px solid rgba(128, 128, 128, 0.16);
+}
+
+.tina-theme-mockup--default {
+  background: linear-gradient(135deg, #101614 0%, #192622 55%, #12221e 100%);
+  color: #f4faf7;
+}
+
+.tina-theme-mockup--tet {
+  background:
+    radial-gradient(circle at 86% 18%, rgba(217, 119, 6, 0.18), transparent 48%),
+    radial-gradient(circle at 12% 88%, rgba(185, 28, 28, 0.13), transparent 52%),
+    linear-gradient(145deg, #fffdf9 0%, #faf7f2 55%, #f3e8d6 100%);
+  color: #1f1412;
+  border-color: rgba(217, 119, 6, 0.34);
+}
+
+.tina-theme-mockup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tina-theme-mockup-dots {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.tina-theme-mockup-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: block;
+  opacity: 0.72;
+}
+
+.tina-theme-mockup-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.tina-theme-mockup--default .tina-theme-mockup-pill {
+  background: rgba(23, 107, 91, 0.28);
+  color: #91d7be;
+  border: 1px solid rgba(145, 215, 190, 0.25);
+}
+
+.tina-theme-mockup--tet .tina-theme-mockup-pill {
+  background: rgba(185, 28, 28, 0.1);
+  color: #991b1b;
+  border: 1px solid rgba(217, 119, 6, 0.42);
+}
+
+.tina-theme-mockup-body {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tina-theme-mockup-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+
+.tina-theme-mockup-line {
+  height: 7px;
+  border-radius: 999px;
+}
+
+.tina-theme-mockup--default .tina-theme-mockup-line {
+  background: rgba(244, 250, 247, 0.22);
+}
+
+.tina-theme-mockup--tet .tina-theme-mockup-line {
+  background: rgba(31, 20, 18, 0.15);
+}
+
+.tina-theme-mockup-cta {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.tina-theme-mockup--default .tina-theme-mockup-cta {
+  background: #176b5b;
+  color: #ffffff;
+}
+
+.tina-theme-mockup--tet .tina-theme-mockup-cta {
+  background: linear-gradient(180deg, #b91c1c 0%, #991b1b 100%);
+  color: #fffdf9;
+  border: 1px solid #d97706;
+}
+
+.tina-theme-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tina-theme-card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tina-theme-card-title strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--tw-text);
+}
+
+.tina-theme-card-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--tw-text-3);
+}
+
+.tina-theme-swatches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.tina-theme-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  display: inline-block;
+}
+
+.tina-theme-active-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tw-mint) 16%, transparent);
+  color: var(--tw-mint);
+}
+
+.tina-theme-card--tet .tina-theme-active-chip {
+  background: rgba(185, 28, 28, 0.12);
+  color: #b91c1c;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="dark"] .tina-theme-card--tet .tina-theme-active-chip {
+  color: #fde68a;
+  background: rgba(220, 38, 38, 0.28);
+}
+
+.tina-themes-mascot-stage {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--tet-gold, #d97706) 36%, var(--tw-line));
+  background: color-mix(in srgb, var(--tet-paper-warm, var(--tw-raised)) 70%, var(--tw-card));
+  flex: none;
+}
+
+.tina-themes-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--tw-line-soft);
+}
+
+.tina-themes-row:first-of-type {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.tina-themes-row h4 {
+  margin: 0 0 3px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--tw-text);
+}
+
+.tina-themes-row p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--tw-text-3);
+}
+
+.tina-themes-icons-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--tet-gold, #d97706) 40%, var(--tw-line));
+  background: color-mix(in srgb, var(--tet-paper-warm, var(--tw-raised)) 55%, transparent);
+}
+
+.tina-themes-icon-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--tw-line);
+  background: var(--tw-card);
+  font-size: 12px;
+  color: var(--tw-text-2);
+}
+
+.tina-themes-switch {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--tw-line-strong);
+  background: var(--tw-raised);
+  flex: none;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.tina-themes-switch--sm {
+  width: 36px;
+  height: 20px;
+}
+
+.tina-themes-switch[aria-checked="true"] {
+  background: var(--tet-crimson, #b91c1c);
+  border-color: var(--tet-gold, #d97706);
+}
+
+.tina-themes-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fffdf9;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tina-themes-switch--sm::after {
+  width: 14px;
+  height: 14px;
+}
+
+.tina-themes-switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+}
+
+.tina-themes-switch--sm[aria-checked="true"]::after {
+  transform: translateX(16px);
+}
+
+.tina-appearance-themes-banner {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, #d97706 36%, var(--tw-line));
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.06) 0%, rgba(217, 119, 6, 0.08) 100%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tina-appearance-themes-banner strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--tw-text);
+}
+
+.tina-appearance-themes-banner span {
+  display: block;
+  font-size: 12px;
+  color: var(--tw-text-3);
+  margin-top: 2px;
+}
+
+/* ── Reduced Motion: respect OS accessibility settings unconditionally ────── */
+@media (prefers-reduced-motion: reduce) {
+  .tet-lantern,
+  .tet-petal,
+  .tet-golden-mote,
+  .tet-dong-son-drum,
+  .tet-greeting-sheen::after,
+  .tet-sparkle-burst i {
+    animation: none !important;
+  }
+  .tet-petals-layer,
+  .tet-greeting-sheen {
+    display: none !important;
+  }
+  .tet-greeting-badge:hover .tet-greeting-blossom {
+    transform: none;
+  }
+}

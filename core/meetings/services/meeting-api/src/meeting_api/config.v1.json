@@ -198,6 +198,13 @@
       "targets": ["compose"]
     },
     {
+      "key": "TINA_VOICE_WARM_TTL_SECONDS",
+      "class": "defaulted",
+      "default": "3600",
+      "description": "Redis TTL in seconds for the meeting TTS warmup readiness cache key (bounded to 15-86400s in lifecycle/voice.py)",
+      "targets": []
+    },
+    {
       "key": "DIARIZATION_SERVICE_URL",
       "class": "defaulted",
       "default": "",

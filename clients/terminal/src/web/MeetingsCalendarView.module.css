@@ -433,6 +433,16 @@
   background: light-dark(#ccfbf1, rgba(45, 212, 191, 0.18));
   color: light-dark(#0f766e, #5eead4);
 }
+
+:global(html[data-ui-theme="tet-2027"]) .inboxFooterBtn {
+  color: light-dark(#991b1b, #fde68a);
+}
+
+:global(html[data-ui-theme="tet-2027"]) .feedBadge[data-tone="teal"],
+:global(html[data-ui-theme="tet-2027"]) .personAvatar[data-tone="teal"] {
+  background: light-dark(#fef3c7, rgba(220, 38, 38, 0.24));
+  color: light-dark(#991b1b, #fde68a);
+}
 .feedBadge[data-tone="blue"],
 .personAvatar[data-tone="blue"] {
   background: light-dark(#dbeafe, rgba(59, 130, 246, 0.2));
@@ -1046,6 +1056,10 @@
   font-size: 10px;
   font-weight: 640;
   letter-spacing: 0.02em;
+}
+
+:global(html[data-ui-theme="tet-2027"]) .personBadge {
+  color: light-dark(#991b1b, #fde68a);
 }
 
 .peopleEmpty {

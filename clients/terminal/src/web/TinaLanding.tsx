@@ -30,6 +30,15 @@ import { LucianAutomationFlow } from "./lucian/LucianAutomationFlow";
 import { LucianBentoGrid } from "./lucian/LucianBentoGrid";
 import { LucianCursorGlowGrid } from "./lucian/LucianCursorGlowGrid";
 import { LucianGlowCta } from "./lucian/LucianGlowCta";
+import {
+  TetGreetingBadge,
+  TetHeaderLanterns,
+  TetHeroDecor,
+  TetPetalsLayer,
+  TetQuickToggle,
+} from "./tet/TetDecorations";
+import { TetBrandLogo } from "./tet/TetIcons";
+import { useUiTheme } from "../app/theme";
 import styles from "./tinaLanding.module.css";
 import "./tokens.css";
 
@@ -67,6 +76,7 @@ export function TinaLanding({
   microsoftIcon,
 }: TinaLandingProps) {
   const [lang, setLang] = useState<LandingLang>("en");
+  const [uiTheme] = useUiTheme();
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tickerPaused, setTickerPaused] = useState(false);
@@ -238,16 +248,22 @@ export function TinaLanding({
 
   return (
     <div ref={rootRef} className={`tina-landing ${styles.root}`} lang={lang}>
+      <TetPetalsLayer />
       <div className={styles.grain} aria-hidden="true" />
       <div ref={scrollBarRef} className={styles.scrollBar} style={{ transform: "scaleX(0)" }} aria-hidden="true" />
 
       <header className={`${styles.navWrap} ${scrolled ? styles.navWrapScrolled : ""}`}>
+        <TetHeaderLanterns variant="landing" />
         <div className={styles.container}>
           <nav className={styles.navRow} aria-label="Primary">
             <a className={styles.wordmark} href="#home-hero" aria-label="TINA home">
               <span className={styles.wordmarkBadge}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src="/tina-logo.svg" alt="" width={20} height={20} />
+                {uiTheme === "tet-2027" ? (
+                  <TetBrandLogo size={20} />
+                ) : (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img src="/tina-logo.svg" alt="" width={20} height={20} />
+                )}
               </span>
               <span className={styles.wordmarkName}>TINA</span>
             </a>
@@ -271,6 +287,7 @@ export function TinaLanding({
             </div>
 
             <div className={styles.navActions}>
+              <TetQuickToggle compact />
               <div
                 className={styles.langSwitch}
                 role="group"
@@ -357,9 +374,11 @@ export function TinaLanding({
       <main className={styles.main}>
         {/* HERO + OAUTH SIGN-IN + INTERACTIVE SCENE */}
         <section className={styles.homeHero} id="home-hero">
+          <TetHeroDecor variant="landing" />
           <div className={styles.container}>
             <div className={styles.heroGrid}>
               <div className={styles.heroCopy}>
+                <TetGreetingBadge lang={lang} />
                 {claiming && (
                   <div className={styles.claimBadge}>
                     <span className={styles.claimDot} aria-hidden="true" />

@@ -125,6 +125,66 @@ const LIGHT_PALETTE: OrbPalette = {
   crest: [12, 74, 62],
 };
 
+// Tet 2027 Crimson/Gold fallback tuples (dynamically resolved from CSS theme tokens when available)
+const TET_DARK_FALLBACK: OrbPalette = {
+  shadow: [153, 27, 27],
+  base: [245, 158, 11],
+  crest: [254, 243, 199],
+};
+
+const TET_LIGHT_FALLBACK: OrbPalette = {
+  shadow: [217, 119, 6],
+  base: [185, 28, 28],
+  crest: [127, 29, 29],
+};
+
+function parseCssColorRgb(value: string): RgbTuple | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(trimmed);
+  if (hex) {
+    const raw = hex[1];
+    if (raw.length === 3) {
+      return [
+        parseInt(raw[0] + raw[0], 16),
+        parseInt(raw[1] + raw[1], 16),
+        parseInt(raw[2] + raw[2], 16),
+      ];
+    }
+    return [
+      parseInt(raw.slice(0, 2), 16),
+      parseInt(raw.slice(2, 4), 16),
+      parseInt(raw.slice(4, 6), 16),
+    ];
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(trimmed);
+  if (rgb) {
+    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  }
+  return null;
+}
+
+function resolveOrbPalette(light: boolean, uiTheme: string | null): OrbPalette {
+  if (uiTheme === "tet-2027") {
+    const fallback = light ? TET_LIGHT_FALLBACK : TET_DARK_FALLBACK;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function" && typeof document !== "undefined") {
+      try {
+        const cs = window.getComputedStyle(document.documentElement);
+        const crimson = parseCssColorRgb(cs.getPropertyValue("--tet-crimson"));
+        const crimsonDeep = parseCssColorRgb(cs.getPropertyValue("--tet-crimson-deep"));
+        const gold = parseCssColorRgb(cs.getPropertyValue("--tet-gold"));
+        if (crimson && gold) {
+          return light
+            ? { shadow: gold, base: crimson, crest: crimsonDeep ?? fallback.crest }
+            : { shadow: crimsonDeep ?? crimson, base: gold, crest: fallback.crest };
+        }
+      } catch { /* fall through to theme fallback */ }
+    }
+    return fallback;
+  }
+  return light ? LIGHT_PALETTE : DARK_PALETTE;
+}
+
 const STATE_LABELS: Record<VoiceOrbState, string> = {
   idle: "Voice Agent ready",
   listen: "Listening for “Tina ơi”",
@@ -221,6 +281,11 @@ function isLightDocument(): boolean {
   return document.documentElement.getAttribute("data-theme") === "light";
 }
 
+function activeUiTheme(): string | null {
+  if (typeof document === "undefined") return null;
+  return document.documentElement.getAttribute("data-ui-theme");
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
@@ -261,11 +326,12 @@ function renderOrbCanvasFrame(params: {
   ringSpin: number;
   t: number;
   light: boolean;
+  uiTheme?: string | null;
   reduced: boolean;
   audioLevel?: number;
 }) {
-  const { ctx, size, dpr, dots, projected, cur, rotY, rotX, ringSpin, t, light, reduced, audioLevel } = params;
-  const pal = light ? LIGHT_PALETTE : DARK_PALETTE;
+  const { ctx, size, dpr, dots, projected, cur, rotY, rotX, ringSpin, t, light, uiTheme = null, reduced, audioLevel } = params;
+  const pal = resolveOrbPalette(light, uiTheme);
   const isCompactOrb = size <= 64;
   const baseRadius = size * (isCompactOrb ? 0.37 : 0.36);
   const baseDotRadius = baseDotRadiusForSize(size);
@@ -448,6 +514,7 @@ export function LucianVoiceOrb({
   const audioRef = useRef<number | undefined>(audioLevel);
   audioRef.current = audioLevel;
   const lightRef = useRef<boolean>(isLightDocument());
+  const uiThemeRef = useRef<string | null>(activeUiTheme());
 
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -504,6 +571,7 @@ export function LucianVoiceOrb({
         ringSpin: 0.5,
         t: 0.9,
         light: lightRef.current,
+        uiTheme: uiThemeRef.current,
         reduced: true,
         audioLevel: audioRef.current,
       });
@@ -515,10 +583,11 @@ export function LucianVoiceOrb({
         typeof MutationObserver === "function"
           ? new MutationObserver(() => {
               lightRef.current = isLightDocument();
+              uiThemeRef.current = activeUiTheme();
               paintStatic();
             })
           : null;
-      themeObs?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      themeObs?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-ui-theme"] });
       return () => themeObs?.disconnect();
     }
 
@@ -566,6 +635,7 @@ export function LucianVoiceOrb({
         ringSpin,
         t,
         light: lightRef.current,
+        uiTheme: uiThemeRef.current,
         reduced: false,
         audioLevel: audioRef.current,
       });
@@ -588,9 +658,10 @@ export function LucianVoiceOrb({
       typeof MutationObserver === "function"
         ? new MutationObserver(() => {
             lightRef.current = isLightDocument();
+            uiThemeRef.current = activeUiTheme();
           })
         : null;
-    themeObs?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    themeObs?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-ui-theme"] });
 
     let io: IntersectionObserver | null = null;
     if (typeof IntersectionObserver === "function") {
@@ -639,6 +710,7 @@ export function LucianVoiceOrb({
       ringSpin: 0.5,
       t: 0.9,
       light: isLightDocument(),
+      uiTheme: activeUiTheme(),
       reduced: true,
       audioLevel: audioRef.current,
     });

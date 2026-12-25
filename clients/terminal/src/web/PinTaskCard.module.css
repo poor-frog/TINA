@@ -65,6 +65,26 @@
   --pt-shadow-pop: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 14px -2px rgba(15, 23, 42, 0.08), 0 14px 24px -8px rgba(15, 23, 42, 0.12);
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .card {
+  --pt-surface: #fffdf9;
+  --pt-surface-elev: #f3ece0;
+  --pt-hover: rgba(185, 28, 28, 0.05);
+  --pt-border: #e6dac8;
+  --pt-border-soft: #efe5d7;
+  --pt-line: #d4c0a4;
+  --pt-track: #eadfce;
+  --pt-check-ring: #b89f86;
+  --pt-check-fill: #b91c1c;
+  --pt-check-tick: #fffdf9;
+  --pt-bar: #d97706;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .card {
+  --pt-check-fill: #fbbf24;
+  --pt-check-tick: #1f1412;
+  --pt-bar: #f59e0b;
+}
+
 /* ---------- tone palette (dark default + light override) ---------- */
 
 .card [data-tone="red"] { --t-bg: rgba(239, 68, 68, 0.14); --t-border: rgba(239, 68, 68, 0.3); --t-text: #fca5a5; --t-dot: #ef4444; }

@@ -28,7 +28,11 @@ async function proxyRequest(
   const TINA_API_KEY = userToken || process.env.TINA_API_KEY || "";
 
   const { path } = await params;
+  if (path.some((seg) => !seg || seg === "." || seg === ".." || /[/%\\?#]/.test(seg))) {
+    return NextResponse.json({ error: "Invalid path" }, { status: 404 });
+  }
   const pathString = path.join("/");
+  const encodedPathString = path.map(encodeURIComponent).join("/");
 
   // /meetings list: primary source is GET /bots (meeting-api DB — all statuses).
   // Fallback to /bots/status (running containers only) if /bots fails.
@@ -93,7 +97,7 @@ async function proxyRequest(
   const proxyMasterMedia = method === "GET" && upstreamSearchParams.get("proxy") === "1";
   upstreamSearchParams.delete("proxy");
   const searchParams = upstreamSearchParams.toString();
-  const url = `${TINA_API_URL}/${pathString}${searchParams ? `?${searchParams}` : ""}`;
+  const url = `${TINA_API_URL}/${encodedPathString}${searchParams ? `?${searchParams}` : ""}`;
 
   const headers: HeadersInit = {
     "Content-Type": "application/json",
@@ -223,6 +227,7 @@ async function proxyRequest(
         "content-range",
         "accept-ranges",
         "content-disposition",
+        "x-voice-audio-cache",
       ]) {
         const value = response.headers.get(header);
         if (value) mediaHeaders.set(header, value);

@@ -176,6 +176,14 @@ interface PendingDraft {
  * shared GMeet-compatible buffer is unchanged; the deferred embedding resolver is documented in
  * ../TEAMS_CSRC_CONTESTED_TRANSCRIPTS.md.
  */
+/**
+ * Max slack between RTP CSRC deactivation (`sourceLastAudioMs`) and mixed-channel Silero VAD
+ * quiet end (`endMs`). Teams frequently drops the CSRC active flag 50-600ms before trailing
+ * room decay finishes on the raw mix; bridging within this bound when CSRC is inactive and no
+ * unsubmitted audio remains prevents VoiceTrigger from stalling 20s in `waiting_asr_tail`.
+ */
+const MAX_CSRC_ENDPOINT_SLACK_MS = 1000;
+
 export class TeamsCsrcGmeetPipeline {
   private readonly manager: GmeetCompatibleBuffer;
   private readonly channelizer: TeamsCsrcChannelizer;
@@ -333,13 +341,22 @@ export class TeamsCsrcGmeetPipeline {
                 })).filter((seg) => seg.text.length > 0 && seg.endMs > seg.startMs)
               : undefined;
             const endpoint = this.endpoints.get(sourceKey);
-            const coversEndpoint = endpoint !== undefined && audioStartMs <= endpoint && audioEndMs >= endpoint - 2;
+            const exactCoversEndpoint = endpoint !== undefined && audioStartMs <= endpoint && audioEndMs >= endpoint - 2;
+            const csrcStoppedCoversEndpoint = endpoint !== undefined
+              && !exactCoversEndpoint
+              && audioStartMs <= endpoint
+              && endpoint >= audioEndMs
+              && endpoint - audioEndMs <= MAX_CSRC_ENDPOINT_SLACK_MS
+              && !this.channelizer.isCsrcActive(csrc)
+              && !this.manager.hasUnsubmittedAudio(sourceKey);
+            const coversEndpoint = exactCoversEndpoint || csrcStoppedCoversEndpoint;
+            const hypothesisEndMs = csrcStoppedCoversEndpoint ? Math.max(audioEndMs, endpoint) : audioEndMs;
             const hypothesis: TeamsVoiceHypothesis = {
               channel: 0,
               speakerKey: sourceKey,
               participant: `csrc:${csrc}`,
               startMs: audioStartMs,
-              endMs: audioEndMs,
+              endMs: hypothesisEndMs,
               text,
               final: finalSubmission || bufferTrigger === 'manual' || coversEndpoint,
               segments: segments?.length ? segments : undefined,
@@ -531,12 +548,24 @@ export class TeamsCsrcGmeetPipeline {
       best = candidates[0];
     }
     const targetKey = best.key;
+    const targetCsrc = this.sourceToCsrc.get(targetKey);
     if (endMs < this.manager.getBufferStartMs(targetKey) - 200) return;
     const last = this.lastHypotheses.get(targetKey);
-    if (last && last.startMs <= endMs && last.endMs >= endMs - 2) {
+    const canBridgeStoppedCsrc = (hyp: TeamsVoiceHypothesis | undefined): boolean =>
+      hyp !== undefined
+      && targetCsrc !== undefined
+      && hyp.startMs <= endMs
+      && endMs >= hyp.endMs
+      && endMs - hyp.endMs <= MAX_CSRC_ENDPOINT_SLACK_MS
+      && !this.channelizer.isCsrcActive(targetCsrc)
+      && !this.manager.hasUnsubmittedAudio(targetKey)
+      && !(this.inFlightSources.get(targetKey) ?? 0);
+    if (last && last.startMs <= endMs && (last.endMs >= endMs - 2 || canBridgeStoppedCsrc(last))) {
       this.endpoints.delete(targetKey);
-      if (last.text) {
-        try { this.options.onHypothesis?.({ ...last, final: true }); } catch { /* voice observer cannot interrupt transcript */ }
+      const bridged: TeamsVoiceHypothesis = { ...last, endMs: Math.max(last.endMs, endMs), final: true };
+      this.lastHypotheses.set(targetKey, bridged);
+      if (bridged.text) {
+        try { this.options.onHypothesis?.(bridged); } catch { /* voice observer cannot interrupt transcript */ }
       }
       return;
     }
@@ -545,6 +574,12 @@ export class TeamsCsrcGmeetPipeline {
       .then((requested) => {
         if (!requested && !(this.inFlightSources.get(targetKey) ?? 0) && this.endpoints.get(targetKey) === endMs) {
           this.endpoints.delete(targetKey);
+          const latest = this.lastHypotheses.get(targetKey);
+          if (latest && latest.text && canBridgeStoppedCsrc(latest)) {
+            const bridged: TeamsVoiceHypothesis = { ...latest, endMs: Math.max(latest.endMs, endMs), final: true };
+            this.lastHypotheses.set(targetKey, bridged);
+            try { this.options.onHypothesis?.(bridged); } catch { /* voice observer cannot interrupt transcript */ }
+          }
         }
       })
       .catch((err) => this.options.onError?.(err));

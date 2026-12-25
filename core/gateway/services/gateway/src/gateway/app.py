@@ -253,7 +253,7 @@ _EXTENSION_ROUTES = {
         r"/(?:bots|agent/(?:meeting-translations/[1-9]\d*|workspace/meeting-knowledge/[1-9]\d*"
         r"/(?:ask|facts/review|answers/[a-f0-9]{32}/apply)))"
     ),
-    "DELETE": re.compile(r"/bots/(?:google_meet|teams|zoom)/[^/]+"),
+    "DELETE": re.compile(r"/bots/(?:google_meet|teams|zoom)/[^/]+(?:/speak)?"),
 }
 
 
@@ -551,7 +551,7 @@ def create_app(
         # MCP transport's session binding, and a forward that eats them breaks the handshake.
         passthrough = {
             k: resp_headers[k]
-            for k in ("content-range", "accept-ranges", "content-disposition") + _MCP_HEADERS
+            for k in ("content-range", "accept-ranges", "content-disposition", "x-voice-audio-cache") + _MCP_HEADERS
             if k in resp_headers
         }
         return Response(
@@ -577,25 +577,49 @@ def create_app(
     async def bots_status(request: Request):
         return await _forward("GET", _meeting("/bots/status"), request)
 
+    def _encode_segments(*values: str) -> Tuple[Optional[Tuple[str, ...]], Optional[Response]]:
+        encoded: List[str] = []
+        for value in values:
+            seg, err = _path_segment(value)
+            if err is not None or seg is None:
+                return None, err or _invalid_path_param_response()
+            encoded.append(seg)
+        return tuple(encoded), None
+
     @app.delete("/bots/{platform}/{native_meeting_id}")
     async def stop_bot(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("DELETE", _meeting(f"/bots/{platform}/{native_meeting_id}"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("DELETE", _meeting(f"/bots/{segs[0]}/{segs[1]}"), request)
 
     @app.put("/bots/{platform}/{native_meeting_id}/config", status_code=202)
     async def update_config(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("PUT", _meeting(f"/bots/{platform}/{native_meeting_id}/config"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("PUT", _meeting(f"/bots/{segs[0]}/{segs[1]}/config"), request)
 
     @app.post("/bots/{platform}/{native_meeting_id}/speak")
     async def speak(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("POST", _meeting(f"/bots/{platform}/{native_meeting_id}/speak"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("POST", _meeting(f"/bots/{segs[0]}/{segs[1]}/speak"), request)
 
     @app.delete("/bots/{platform}/{native_meeting_id}/speak")
     async def stop_speaking(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("DELETE", _meeting(f"/bots/{platform}/{native_meeting_id}/speak"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("DELETE", _meeting(f"/bots/{segs[0]}/{segs[1]}/speak"), request)
 
     @app.get("/bots/{platform}/{native_meeting_id}/speak/{command_id}")
     async def speech_state(platform: str, native_meeting_id: str, command_id: str, request: Request):
-        return await _forward("GET", _meeting(f"/bots/{platform}/{native_meeting_id}/speak/{command_id}"), request)
+        segs, err = _encode_segments(platform, native_meeting_id, command_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("GET", _meeting(f"/bots/{segs[0]}/{segs[1]}/speak/{segs[2]}"), request)
 
     # P0 (cross-tenant leak fix): the by-ROW-id transcript read the terminal uses to fetch EXACTLY the
     # row it displays (owner-scoped downstream). Registered BEFORE the native route so `by-id` is not
@@ -708,7 +732,10 @@ def create_app(
     # the capability-token share exists. See the PR's "signed gaps" section.
     @app.post("/transcripts/{platform}/{native_meeting_id}/share")
     async def mint_transcript_share_alias(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("POST", _meeting(f"/meetings/{platform}/{native_meeting_id}/share"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("POST", _meeting(f"/meetings/{segs[0]}/{segs[1]}/share"), request)
 
     # Declared BEFORE /transcripts/{platform}/... so `search` is matched as a literal, not
     # captured as a platform name.
@@ -718,7 +745,10 @@ def create_app(
 
     @app.get("/transcripts/{platform}/{native_meeting_id}")
     async def transcript(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("GET", _meeting(f"/transcripts/{platform}/{native_meeting_id}"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("GET", _meeting(f"/transcripts/{segs[0]}/{segs[1]}"), request)
 
     @app.get("/recordings")
     async def list_recordings(request: Request):
@@ -764,7 +794,8 @@ def create_app(
 
     @app.get('/meetings/{meeting_id}/voice-assistant/audio/{request_id}')
     async def voice_assistant_audio(meeting_id: int, request_id: str, request: Request):
-        return await _forward('GET', _meeting(f"/meetings/{meeting_id}/voice-assistant/audio/{quote(request_id, safe='')}"), request)
+        # Reply TTS synthesis/replay can exceed the 30s buffered timeout (downstream allows 33s+).
+        return await _forward_stream_verbatim('GET', _meeting(f"/meetings/{meeting_id}/voice-assistant/audio/{quote(request_id, safe='')}"), request)
 
     @app.post('/meetings/{meeting_id}/voice-assistant/navigation/{request_id}')
     async def claim_voice_navigation(meeting_id:int,request_id:str,request:Request):
@@ -777,7 +808,9 @@ def create_app(
 
     @app.put('/meetings/{meeting_id}/voice-assistant')
     async def voice_assistant_policy(meeting_id: int, request: Request):
-        return await _forward('PUT', _meeting(f'/meetings/{meeting_id}/voice-assistant'), request)
+        # Voice policy save may run profile indexing up to 95s; use stream client so gateway 30s
+        # timeout cannot return 504 after meeting-api commits the new revision (preventing 409 loops).
+        return await _forward_stream_verbatim('PUT', _meeting(f'/meetings/{meeting_id}/voice-assistant'), request)
 
     @app.get("/meetings")
     async def meetings(request: Request):
@@ -809,8 +842,11 @@ def create_app(
     # status (meeting-api refuses nothing here; nothing in the dispatch pipeline reads it).
     @app.post("/meetings/{platform}/{native_meeting_id}/annotate")
     async def annotate_meeting(platform: str, native_meeting_id: str, request: Request):
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
         return await _forward(
-            "POST", _meeting(f"/meetings/{platform}/{native_meeting_id}/annotate"), request
+            "POST", _meeting(f"/meetings/{segs[0]}/{segs[1]}/annotate"), request
         )
 
     # Annotate by ROW id — the identity a meeting always has. The (platform, native) pair is not
@@ -835,7 +871,10 @@ def create_app(
 
     @app.post("/meetings/{platform}/{native_meeting_id}/share")
     async def mint_transcript_share(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("POST", _meeting(f"/meetings/{platform}/{native_meeting_id}/share"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("POST", _meeting(f"/meetings/{segs[0]}/{segs[1]}/share"), request)
 
     @app.put("/meetings/{meeting_id}/workspace")
     async def set_finished_meeting_workspace(meeting_id: int, request: Request):
@@ -844,20 +883,29 @@ def create_app(
     # Bind a meeting to a shared workspace (owner) — Lane A (optional convenience).
     @app.post("/meetings/{platform}/{native_meeting_id}/workspace")
     async def bind_meeting_workspace(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("POST", _meeting(f"/meetings/{platform}/{native_meeting_id}/workspace"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("POST", _meeting(f"/meetings/{segs[0]}/{segs[1]}/workspace"), request)
 
     # Who was in this meeting, as far as the core actually knows — invitation attendees + heard
     # speakers, each row labelled with its source (source issue #451). Owner-scoped downstream.
     @app.get("/meetings/{platform}/{native_meeting_id}/participants")
     async def get_meeting_participants(platform: str, native_meeting_id: str, request: Request):
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
         return await _forward(
-            "GET", _meeting(f"/meetings/{platform}/{native_meeting_id}/participants"), request
+            "GET", _meeting(f"/meetings/{segs[0]}/{segs[1]}/participants"), request
         )
 
     @app.put("/meetings/{platform}/{native_meeting_id}/intent")
     async def set_meeting_intent(platform: str, native_meeting_id: str, request: Request):
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
         return await _forward(
-            "PUT", _meeting(f"/meetings/{platform}/{native_meeting_id}/intent"), request
+            "PUT", _meeting(f"/meetings/{segs[0]}/{segs[1]}/intent"), request
         )
 
     # native-keyed mutate (#579 C1): the sealed api.v1 PATCH/DELETE a 0.10 client (incl. the shipped
@@ -867,18 +915,27 @@ def create_app(
     # are unchanged; these 2-segment paths never shadow them (FastAPI matches on segment count).
     @app.patch("/meetings/{platform}/{native_meeting_id}")
     async def patch_native_meeting(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("PATCH", _meeting(f"/meetings/{platform}/{native_meeting_id}"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("PATCH", _meeting(f"/meetings/{segs[0]}/{segs[1]}"), request)
 
     @app.delete("/meetings/{platform}/{native_meeting_id}")
     async def delete_native_meeting(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("DELETE", _meeting(f"/meetings/{platform}/{native_meeting_id}"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("DELETE", _meeting(f"/meetings/{segs[0]}/{segs[1]}"), request)
 
     # native-keyed chat READ (#579 C3): the sealed api.v1 GET the 0.10 dashboard's chat panel calls.
     # Thin passthrough to meeting-api's honest empty-list restore (0.12 does not persist in-meeting
     # chat server-side). The POST (send) half is a SIGNED GAP — no bot-command backend in 0.12.
     @app.get("/bots/{platform}/{native_meeting_id}/chat")
     async def read_meeting_chat(platform: str, native_meeting_id: str, request: Request):
-        return await _forward("GET", _meeting(f"/bots/{platform}/{native_meeting_id}/chat"), request)
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("GET", _meeting(f"/bots/{segs[0]}/{segs[1]}/chat"), request)
 
     # ---- user self-serve webhook config (main.py:1080 set_user_webhook_proxy) ----
     # Identity OWNS the config (user.data JSONB via admin-api); the gateway is the public edge for
@@ -986,7 +1043,8 @@ def create_app(
 
     @app.post('/bots/voice/preview')
     async def voice_preview(request: Request):
-        return await _forward('POST', _meeting('/bots/voice/preview'), request)
+        # TTS preview synthesis can take up to 35s downstream; avoid 30s buffered gateway cutoff.
+        return await _forward_stream_verbatim('POST', _meeting('/bots/voice/preview'), request)
 
     @app.put("/user/transcription")
     async def set_user_transcription(request: Request):
@@ -1070,9 +1128,14 @@ def create_app(
 
         up_headers = upstream.headers
         media_type = up_headers.get("content-type") or "application/json"
-        relayed = {k: up_headers[k] for k in _MCP_HEADERS if k in up_headers}
+        relayed = {
+            k: up_headers[k]
+            for k in _MCP_HEADERS + ("x-voice-audio-cache", "cache-control", "content-disposition")
+            if k in up_headers
+        }
         # Never let an intermediary buffer a relayed stream into uselessness.
-        relayed.setdefault("Cache-Control", "no-cache")
+        if not any(k.lower() == "cache-control" for k in relayed):
+            relayed["Cache-Control"] = "no-cache"
         relayed.setdefault("X-Accel-Buffering", "no")
         return StreamingResponse(
             body(), status_code=upstream.status_code, media_type=media_type, headers=relayed

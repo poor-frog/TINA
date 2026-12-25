@@ -86,6 +86,21 @@ describe("parseMeetingInput", () => {
       platform: "teams",
       native_meeting_id: "33832851446746",
     });
+    expect(parseMeetingInput("https://teams.cloud.microsoft/l/meetup-join/19%3ameeting_NjM4YjM5%3d%3d%40thread.v2/0")).toEqual({
+      platform: "teams",
+      native_meeting_id: "19:meeting_NjM4YjM5==@thread.v2",
+    });
+    expect(parseMeetingInput("https://gov.teams.microsoft.us/meet/33832851446746?p=abc")).toEqual({
+      platform: "teams",
+      native_meeting_id: "33832851446746",
+    });
+    expect(parseMeetingInput("https://teams.microsoft.com.evil.example/meet/33832851446746")).toBeNull();
+    // Stray percent encoding must never throw URIError.
+    expect(() => parseMeetingInput("https://teams.microsoft.com/meet/33832851446746?p=100%ZZ")).not.toThrow();
+    expect(parseMeetingInput("https://teams.microsoft.com/meet/33832851446746?p=100%ZZ")).toEqual({
+      platform: "teams",
+      native_meeting_id: "33832851446746",
+    });
   });
 
   it("parses a meet.jit.si room URL (case + encoding preserved)", () => {

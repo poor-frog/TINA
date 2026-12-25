@@ -35,6 +35,7 @@ import {
 import { startStreamingDictation, type StreamingDictation } from "../ui-kit/micDictation";
 import { buildWorkspaceCatalog, isTaskDone, parseWorkspaceTaskFile, TASK_FILE_RE } from "./tasksViewHelpers";
 import { useOwnBriefIndex } from "./useOwnBriefIndex";
+import { TetGreetingBadge, TetHeroDecor } from "./tet/TetDecorations";
 import "./home-composer.css";
 
 const HOME_SLASH_COMMANDS: readonly SlashCommandId[] = ["recap", "prep", "tasks", "research", "draft", "widget"];
@@ -472,8 +473,10 @@ export function HomeView({
 
   return (
     <div className="tina-web-home">
+      <TetHeroDecor variant="home" />
       <div className="tina-web-home-scroll">
         <div className="tina-web-home-inner">
+          <TetGreetingBadge lang="vi" />
           <div className="tina-web-greeting-row">
             <h1 className="tina-web-greeting">
               {greeting}, {firstName}

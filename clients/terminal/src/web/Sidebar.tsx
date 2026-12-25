@@ -8,6 +8,9 @@ import { WebAvatar } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
 import { formatWorkspaceDisplay, resolveWorkspaceIcon } from "./workspaceIcons";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
+import { useUiTheme } from "../app/theme";
+import { SidebarThemeSwitcher } from "./SidebarThemeSwitcher";
+import { TetBrandLogo } from "./tet/TetIcons";
 import type { AskActivityStatus } from "./AskTinaView";
 import type { WebUser } from "./useWebIdentity";
 
@@ -47,6 +50,7 @@ export function WebSidebar({
   onOpenSearch,
   onNavigate,
   onOpenKnowledgeWorkspace,
+  onOpenThemeSettings,
   accountMenuTrigger,
   onCloseMobile,
 }: {
@@ -66,10 +70,12 @@ export function WebSidebar({
   onOpenSearch?: () => void;
   onNavigate: (view: Exclude<WebNavView, "meeting">) => void;
   onOpenKnowledgeWorkspace?: (slug?: string) => void;
+  onOpenThemeSettings?: () => void;
   accountMenuTrigger: ButtonHTMLAttributes<HTMLButtonElement>;
   onCloseMobile: () => void;
 }) {
   const isCollapsed = collapsed && !mobileOpen;
+  const [uiTheme] = useUiTheme();
   const [isMac, setIsMac] = useState(true);
   const [knowledgeExpanded, setKnowledgeExpanded] = useState(false);
   const [railMenuOpen, setRailMenuOpen] = useState(false);
@@ -326,15 +332,19 @@ export function WebSidebar({
             onCloseMobile();
           }}
         >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/tina-logo.svg"
-            alt=""
-            width={22}
-            height={22}
-            className="tina-web-brand-logo"
-            draggable={false}
-          />
+          {uiTheme === "tet-2027" ? (
+            <TetBrandLogo size={22} className="tina-web-brand-logo" />
+          ) : (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src="/tina-logo.svg"
+              alt=""
+              width={22}
+              height={22}
+              className="tina-web-brand-logo"
+              draggable={false}
+            />
+          )}
           <span className="u417-lb tina-web-brand-name" aria-hidden={isCollapsed || undefined}>
             MeetTINA
           </span>
@@ -544,6 +554,11 @@ export function WebSidebar({
       <div className="tina-web-spacer" />
 
       <div className="tina-web-nav tina-web-nav-bottom">
+        <SidebarThemeSwitcher
+          collapsed={isCollapsed}
+          onOpenThemeSettings={onOpenThemeSettings}
+          onAfterSelect={onCloseMobile}
+        />
         {canOpenTerminal && (
           <a
             href={terminalHref}

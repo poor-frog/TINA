@@ -9,7 +9,8 @@ export interface VoiceHypothesis {
 export const VOICE_NAMES = ['TINA', 'Tina', 'TINA ơi', 'tin ơi', 'ti na ơi', 'tiên na ơi', 'tinh anh ơi','tin anh ơi'] as const;
 export const VOICE_NOTICES = {
   wake: ['Dạ, em nghe.', 'Em đây, bạn nói đi.', 'Dạ, bạn cứ nói nhé.', 'Dạ, em đây.'],
-  wait: ['Đợi em chút nhé.', 'Em đang xử lý yêu cầu nhé.', 'Em cần thêm một chút thời gian nhé.', 'Chờ em một lát nhé.'],
+  // Never lead wait notices with barge-in stop words ("Đợi"/"Chờ") so speakerphone echo cannot self-interrupt.
+  wait: ['Em đang kiểm tra một chút nhé.', 'Em đang xử lý yêu cầu nhé.', 'Em cần thêm một chút thời gian nhé.', 'Em đang xem lại thông tin nhé.'],
   summary: ['Em đang tổng hợp, bạn chờ một chút nhé.', 'Em đang tổng hợp thông tin nhé.', 'Em tổng hợp lại một chút nhé.', 'Em gom lại các ý chính nhé.'],
 } as const;
 export const VOICE_PROGRESS_NOTICES = {
@@ -31,11 +32,47 @@ export function voiceProgressNotice(value: unknown, requestId: string, revision:
 }
 export const SUMMARY_NOTICE = VOICE_NOTICES.summary[0];
 export const VOICE_SERVICE_ERROR = 'Em chưa lấy được câu trả lời lúc này. Bạn có thể xem trạng thái trên TINA Terminal.';
-const fixedNotices = new Set<string>([...Object.values(VOICE_NOTICES).flat(), ...Object.values(VOICE_PROGRESS_NOTICES),
-  VOICE_SERVICE_ERROR, 'Để em kiểm tra nhé.', 'Em đang kiểm tra thông tin nhé.']);
+const fixedNotices = new Set<string>([
+  ...Object.values(VOICE_NOTICES).flat(),
+  ...Object.values(VOICE_PROGRESS_NOTICES),
+  VOICE_SERVICE_ERROR,
+  'Đợi em chút nhé.',
+  'Chờ em một lát nhé.',
+  'Để em kiểm tra nhé.',
+  'Em đang kiểm tra thông tin nhé.',
+]);
 export function isFixedVoiceNotice(text?: string): boolean { return text !== undefined && fixedNotices.has(text); }
 const echoKey = (text: string) => text.normalize('NFKC').toLocaleLowerCase('vi').replace(/[^\p{L}]/gu, '');
 const noticeEchoes = new Set([...fixedNotices].map(echoKey));
+export function foldEchoTokens(text: string): string[] {
+  return text
+    .normalize('NFKC')
+    .toLocaleLowerCase('vi')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+}
+/** True when `candidate` is an exact or high-overlap (>=3 tokens, >=75% diacritic-folded overlap)
+ *  echo of `spoken`. Short 1-2 word barge-in commands never match via substring/overlap so users
+ *  can always interrupt even when playback mentions stop words. */
+export function isPlaybackEchoText(candidate: string, spoken: string): boolean {
+  const cTokens = foldEchoTokens(candidate);
+  const sTokens = foldEchoTokens(spoken);
+  if (!cTokens.length || !sTokens.length) return false;
+  const cJoined = ' ' + cTokens.join(' ') + ' ';
+  const sJoined = ' ' + sTokens.join(' ') + ' ';
+  if (cJoined === sJoined) return true;
+  if (cTokens.length < 3) return false;
+  if (sJoined.includes(cJoined)) return true;
+  const sSet = new Set(sTokens);
+  let shared = 0;
+  for (const token of cTokens) if (sSet.has(token)) shared++;
+  return shared / cTokens.length >= 0.75;
+}
 export function summaryWaitNotice(question: string): string | undefined {
   // Notice only; the source-authorized server still decides whether this is a whole-meeting recap.
   if (/(?:cách|phương pháp|làm sao để|how to)\s+(?:tóm tắt|tổng kết|summari[sz]e)|(?:\d+|vài|mấy)\s*(?:phút|giờ)|gần đây|vừa rồi|vừa nói|recent|last\s+\d+/iu.test(question)) return;
@@ -93,7 +130,7 @@ export class VoiceTrigger {
   private candidate?: Candidate;
   private acoustic?: AcousticWake & {started: number};
   private after = 0;
-  private continuation?: {channel: number; participant?: string | null; expires: number; after: number; speechStarted?: number};
+  private continuation?: {channel: number; participant?: string | null; expires: number; after: number; speechStarted?: number; recentPlayback?: string[]};
   heard?: VoiceHypothesis;
   reason: 'waiting' | 'invalid_asr' | 'stale_asr' | 'name_not_matched' | 'name_unconfirmed' | 'ambiguous_window' | 'other_channel' = 'waiting';
   constructor(private now: () => number = Date.now, private variants: string[] = [], private acousticOnly = false) {}
@@ -106,8 +143,9 @@ export class VoiceTrigger {
     this.reset(after); this.acoustic = {...value, startMs: after, started: this.now()};
     return true;
   }
-  continueAfter(after: number, caller: {channel: number; participant?: string | null}, expires = this.now() + 10000) {
-    this.reset(after); this.continuation = {...caller, expires, after};
+  continueAfter(after: number, caller: {channel: number; participant?: string | null}, expires = this.now() + 10000, recentPlayback?: string[]) {
+    const echoes = recentPlayback?.map(s => s.trim()).filter(Boolean).slice(-6);
+    this.reset(after); this.continuation = {...caller, expires, after, ...(echoes?.length ? { recentPlayback: echoes } : {})};
   }
   get answeringContinuation() { return this.candidate?.direct === true && !this.candidate.acoustic; }
   get hasContinuation() { return this.continuation !== undefined
@@ -177,7 +215,10 @@ export class VoiceTrigger {
         this.reason = 'name_not_matched'; return 'ignore';
       }
       const direct = acoustic || invocation(text, this.variants) === null;
-      if (direct && this.continuation && noticeEchoes.has(echoKey(text))) return 'ignore';
+      if (direct && this.continuation && (
+        noticeEchoes.has(echoKey(text))
+        || this.continuation.recentPlayback?.some(spoken => isPlaybackEchoText(text, spoken))
+      )) return 'ignore';
       if (direct && !acoustic && (!this.continuation || !this.hasContinuation
           || value.channel !== this.continuation.channel
           || (this.continuation.participant && value.participant !== this.continuation.participant))) {

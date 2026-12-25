@@ -27,24 +27,168 @@ import {
 // An embedder that records installs its own page.addInitScript BEFORE calling
 // joinMicrosoftTeams — the join layer only enters and observes.
 
-async function warmUpTeamsMediaDevices(page: Page): Promise<void> {
+async function warmUpTeamsMediaDevices(page: Page): Promise<boolean> {
   try {
     const result = await page.evaluate(async () => {
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
-          return "getUserMedia unavailable";
+          return { audioOk: false, detail: "getUserMedia unavailable" };
         }
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
-        const tracks = stream.getTracks();
-        tracks.forEach((track) => track.stop());
-        return `media warm-up success (tracks=${tracks.length})`;
+        let audioOk = false;
+        let audioDetail = "";
+        try {
+          // Warm up audio independently: headless bots run without a real camera and always turn
+          // camera off in Step 3, so video acquisition failure must never strip microphone access.
+          const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const audioTracks = audioStream.getTracks();
+          audioOk = audioTracks.length > 0;
+          audioTracks.forEach((track) => track.stop());
+          audioDetail = `audio=${audioTracks.length}`;
+        } catch (err: any) {
+          audioDetail = `audio_err=${err?.message || err}`;
+        }
+        let videoDetail = "video=skipped";
+        try {
+          const videoStream = await navigator.mediaDevices.getUserMedia({ video: true });
+          const videoTracks = videoStream.getTracks();
+          videoTracks.forEach((track) => track.stop());
+          videoDetail = `video=${videoTracks.length}`;
+        } catch (err: any) {
+          videoDetail = `video_err=${err?.message || err}`;
+        }
+        return {
+          audioOk,
+          detail: `media warm-up (${audioDetail}, ${videoDetail})`,
+        };
       } catch (err: any) {
-        return `media warm-up failed: ${err?.message || err}`;
+        return { audioOk: false, detail: `media warm-up failed: ${err?.message || err}` };
       }
     });
-    log(`[Teams Join] ${result}`);
+    log(`[Teams Join] ${result.detail}`);
+    return !!result.audioOk;
   } catch (err: any) {
     log(`[Teams Join] Media warm-up evaluate failed: ${err?.message || err}`);
+    return false;
+  }
+}
+
+/**
+ * Idempotently ensure the Teams microphone toggle is muted without using blind stateless
+ * keyboard shortcuts (`Ctrl+Shift+M`), which would unmute a default-muted pre-join or no-op
+ * in the lobby and leave the bot hot-mic after admission.
+ */
+export async function ensureTeamsMicMuted(
+  page: Page,
+  phase: "pre-join" | "post-admission",
+): Promise<"already-muted" | "muted" | "not-found" | "unverified"> {
+  try {
+    const outcome = await page.evaluate(async () => {
+      const doc = (globalThis as any).document;
+      if (!doc || (typeof doc.querySelectorAll !== "function" && typeof doc.querySelector !== "function")) {
+        return "not-found" as const;
+      }
+      const isHidden = (el: any): boolean => {
+        if (!el) return true;
+        if (el.hidden === true || el.getAttribute?.("aria-hidden") === "true") return true;
+        if (el.style?.display === "none" || el.style?.visibility === "hidden") return true;
+        if (typeof el.getBoundingClientRect === "function") {
+          const r = el.getBoundingClientRect();
+          if (r && r.width === 0 && r.height === 0) return true;
+        }
+        return false;
+      };
+      const isRemoteMuteLabel = (raw: string): boolean => {
+        const cleaned = raw.replace(/\s*\([^)]*\)/g, "").replace(/\s+/g, " ").trim();
+        if (!/^(?:mute|unmute|tắt tiếng|bật tiếng|bỏ tắt tiếng)\s+\S+/i.test(cleaned)) return false;
+        return !/(?:^|\s)(?:mic|micro|microphone|my|micrô|của tôi)(?=$|[\s.,:;!?-])/i.test(cleaned);
+      };
+      const readOnState = (el: any): boolean | undefined => {
+        if (!el) return undefined;
+        const rawLabels = [el.getAttribute?.("aria-label") ?? "", el.getAttribute?.("title") ?? ""]
+          .map((s: string) => s.trim())
+          .filter(Boolean);
+        const label = rawLabels.join(" ").toLowerCase();
+        if (/problem|show more info|settings|device|audio options|more options|sự cố|cài đặt|thiết bị|tùy chọn/.test(label)) {
+          return undefined;
+        }
+        if (/everyone|all participants|participant|attendee|speaker|audio\b|người dự|người tham gia|tất cả mọi người|\bloa\b|âm thanh/.test(label)) {
+          return undefined;
+        }
+        if (rawLabels.some(isRemoteMuteLabel)) return undefined;
+        const dataMuted = el.getAttribute?.("data-is-muted");
+        if (dataMuted === "true" || dataMuted === "false") return dataMuted === "false";
+        if (/\bunmute\b|turn on.*(?:microphone|\bmic\b|micrô)|enable (?:microphone|\bmic\b)|bỏ tắt tiếng|bật tiếng|bật mic|mở tiếng|mở mic/.test(label)) {
+          return false;
+        }
+        if (!/\btoggle\b/.test(label) && /\bmute\b|turn off.*(?:microphone|\bmic\b|micrô)|disable (?:microphone|\bmic\b)|tắt tiếng|tắt mic/.test(label)) {
+          return true;
+        }
+        const role = (el.getAttribute?.("role") ?? "").toLowerCase();
+        const checked = el.getAttribute?.("aria-checked");
+        if ((role === "switch" || role === "checkbox") && (checked === "true" || checked === "false")) {
+          if (/microphone|\bmic\b|micrô/.test(label)) return checked === "true";
+        }
+        return undefined;
+      };
+      const findMicControl = (): any => {
+        const directSelectors = [
+          "#microphone-button",
+          '[data-tid="toggle-mute"]',
+          '[data-tid="microphone-button"]',
+          '[data-tid="prejoin-audio-mic-toggle"]',
+          'button[id*="microphone-button"]',
+          '[role="switch"][aria-label*="microphone" i]',
+          '[role="switch"][aria-label*="mic" i]',
+          '[role="checkbox"][aria-label*="microphone" i]',
+          '[role="checkbox"][aria-label*="mic" i]',
+        ];
+        for (const sel of directSelectors) {
+          const matches = Array.from(doc.querySelectorAll?.(sel) ?? []);
+          const visible = matches.find((el: any) => !isHidden(el) && readOnState(el) !== undefined);
+          if (visible) return visible;
+          const anyMatch = matches.find((el: any) => readOnState(el) !== undefined);
+          if (anyMatch) return anyMatch;
+        }
+        const fallback = Array.from(doc.querySelectorAll?.('[role="button"],button,[role="switch"],[role="checkbox"]') ?? [])
+          .filter((el: any) => {
+            if (isHidden(el)) return false;
+            const labels = [el.getAttribute?.("aria-label") ?? "", el.getAttribute?.("title") ?? ""]
+              .map((s: string) => s.trim())
+              .filter(Boolean);
+            if (!labels.length) return false;
+            const combined = labels.join(" ");
+            if (!/microphone|\bmic\b|micrô|mute|unmute|tắt tiếng|bật tiếng|bỏ tắt tiếng/i.test(combined)) return false;
+            if (labels.some(isRemoteMuteLabel)) return false;
+            return readOnState(el) !== undefined;
+          });
+        return fallback.find((el: any) => el.closest?.('[role="toolbar"],[data-tid*="calling-toolbar"],[id*="toolbar"]'))
+          ?? fallback[0];
+      };
+      const control = findMicControl();
+      if (!control) return "not-found" as const;
+      const state = readOnState(control);
+      if (state === false) return "already-muted" as const;
+      if (state !== true || control.disabled || control.getAttribute?.("aria-disabled") === "true") {
+        return "unverified" as const;
+      }
+      control.click();
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        if (readOnState(findMicControl()) === false) return "muted" as const;
+      }
+      return "unverified" as const;
+    });
+    if (outcome === "already-muted") {
+      log(`✅ Teams mic already muted (${phase})`);
+    } else if (outcome === "muted") {
+      log(`✅ Teams mic muted idempotently (${phase})`);
+    } else {
+      log(`ℹ️ Teams mic mute status (${phase}): ${outcome}`);
+    }
+    return outcome;
+  } catch (err: any) {
+    log(`ℹ️ Could not verify/mute Teams mic (${phase}): ${err?.message || err}`);
+    return "unverified";
   }
 }
 
@@ -65,6 +209,7 @@ async function waitForTeamsPreJoinReadiness(
   page: Page,
   timeoutMs: number,
   requestedHost: string | null,
+  voiceAgentEnabled = false,
 ): Promise<boolean> {
   const start = Date.now();
   let mediaWarmupAttempted = false;
@@ -74,31 +219,18 @@ async function waitForTeamsPreJoinReadiness(
   while (Date.now() - start < timeoutMs) {
     if (isMicrosoftLoginUrl(page.url())) throw authRedirectError(page.url());
 
-    // v0.10.5 — "Continue without audio or video" confirmation modal.
-    // Teams renders this BEFORE the prejoin name input when Chromium's
-    // media-permission state is "denied". The modal is intermittent
-    // (depends on permission cache state at page boot) but when it
-    // appears it BLOCKS the prejoin from rendering — Join now never
-    // enables until the modal is dismissed. Click through it eagerly
-    // so the prejoin can proceed.
-    const continueWithoutMediaSelector = teamsContinueWithoutMediaSelectors.join(", ");
-    const continueWithoutMediaVisible = await page
-      .locator(continueWithoutMediaSelector)
+    // Check the browser permission gate FIRST and warm up audio before considering
+    // "Continue without audio or video", so voice-enabled bots retain mic access whenever
+    // Chromium's audio device is usable.
+    const permissionGateVisible = await page
+      .locator('text=/Select Allow to let Microsoft Teams use your mic and camera/i')
       .first()
       .isVisible()
       .catch(() => false);
-    if (continueWithoutMediaVisible && continueWithoutMediaClickAttempts < 3) {
-      continueWithoutMediaClickAttempts += 1;
-      log(
-        `ℹ️ "Continue without audio or video" modal detected, clicking through ` +
-        `(attempt ${continueWithoutMediaClickAttempts})...`,
-      );
-      try {
-        await page.locator(continueWithoutMediaSelector).first().click({ timeout: 5000 });
-        log('✅ Dismissed "Continue without audio or video" modal');
-      } catch (err: any) {
-        log(`ℹ️ Could not click "Continue without audio or video": ${err?.message || err}`);
-      }
+    if (permissionGateVisible && !mediaWarmupAttempted) {
+      mediaWarmupAttempted = true;
+      log("ℹ️ Teams permission gate detected on light-meetings page; running audio-first media warm-up...");
+      await warmUpTeamsMediaDevices(page);
       await page.waitForTimeout(500);
       continue;
     }
@@ -137,15 +269,43 @@ async function waitForTeamsPreJoinReadiness(
       continue;
     }
 
-    const permissionGateVisible = await page
-      .locator('text=/Select Allow to let Microsoft Teams use your mic and camera/i')
+    // v0.10.5 — "Continue without audio or video" confirmation modal.
+    // Teams renders this BEFORE the prejoin name input when Chromium's
+    // media-permission state is "denied". Attempt audio warm-up once first so
+    // we don't strip microphone permissions prematurely; only dismiss the modal
+    // if it remains blocking the prejoin screen.
+    const continueWithoutMediaSelector = teamsContinueWithoutMediaSelectors.join(", ");
+    const continueWithoutMediaVisible = await page
+      .locator(continueWithoutMediaSelector)
       .first()
       .isVisible()
       .catch(() => false);
-    if (permissionGateVisible && !mediaWarmupAttempted) {
-      mediaWarmupAttempted = true;
-      log("ℹ️ Teams permission gate detected on light-meetings page; running media warm-up...");
-      await warmUpTeamsMediaDevices(page);
+    if (continueWithoutMediaVisible) {
+      if (!mediaWarmupAttempted) {
+        mediaWarmupAttempted = true;
+        log('ℹ️ "Continue without audio or video" modal detected; trying audio-first warm-up before dismissing...');
+        const audioOk = await warmUpTeamsMediaDevices(page);
+        if (audioOk) {
+          await page.waitForTimeout(500);
+          continue;
+        }
+      }
+      if (continueWithoutMediaClickAttempts < 3) {
+        continueWithoutMediaClickAttempts += 1;
+        log(
+          `${voiceAgentEnabled ? "⚠️" : "ℹ️"} "Continue without audio or video" modal still blocking pre-join` +
+          `${voiceAgentEnabled ? " (voice enabled — bot mic may be unavailable)" : ""}, clicking through ` +
+          `(attempt ${continueWithoutMediaClickAttempts})...`,
+        );
+        try {
+          await page.locator(continueWithoutMediaSelector).first().click({ timeout: 5000 });
+          log('✅ Dismissed "Continue without audio or video" modal');
+        } catch (err: any) {
+          log(`ℹ️ Could not click "Continue without audio or video": ${err?.message || err}`);
+        }
+        await page.waitForTimeout(500);
+        continue;
+      }
     }
 
     await page.waitForTimeout(300);
@@ -195,7 +355,7 @@ export async function joinMicrosoftTeams(
   }
 
   log("Step 2.5: Waiting for Teams pre-join controls...");
-  await waitForTeamsPreJoinReadiness(page, 45000, requestedHost);
+  await waitForTeamsPreJoinReadiness(page, 45000, requestedHost, !!botConfig.voiceAgentEnabled);
 
   // NOTE: Steps 3-5 configure the pre-join screen BEFORE clicking "Join now".
   // The pre-join screen shows camera toggle, name input, and audio settings.
@@ -279,6 +439,9 @@ export async function joinMicrosoftTeams(
     log(`ℹ️ Could not enforce Computer audio: ${error.message}. Continuing...`);
   }
 
+  log("Step 5b: Ensuring pre-join mic is muted...");
+  await ensureTeamsMicMuted(page, "pre-join");
+
   log("Step 6: Clicking 'Join now' to enter the meeting...");
   try {
     // Use the more specific "Join now" selector first to avoid ambiguity
@@ -310,6 +473,7 @@ export async function joinMicrosoftTeams(
   // Poll briefly: dismiss the modal, re-click "Join now", and stop once we've
   // reached the lobby or been admitted. See modals.ts for the full rationale.
   log("Step 6c: Handling post-join AV-confirmation modal (if shown)...");
+  let admittedImmediately = false;
   for (let attempt = 0; attempt < 6; attempt++) {
     const dismissed = await dismissTeamsAvConfirmModal(page);
     if (dismissed) {
@@ -334,21 +498,20 @@ export async function joinMicrosoftTeams(
     const modalStillThere = await isTeamsAvConfirmModalVisible(page);
     if (inLobby || admitted || (!dismissed && !modalStillThere)) {
       if (inLobby) log("✅ Reached Teams lobby after Join now");
-      if (admitted) log("✅ Admitted to Teams meeting after Join now");
+      if (admitted) {
+        admittedImmediately = true;
+        log("✅ Admitted to Teams meeting after Join now");
+      }
       break;
     }
     await page.waitForTimeout(1000);
   }
 
-  // Mute mic for all bots after join. TTS bots unmute only when speaking
-  // (handleSpeakCommand unmutes → speaks → re-mutes).
-  log("Step 6b: Muting mic...");
-  try {
-    await page.keyboard.press("Control+Shift+M");
-    await page.waitForTimeout(200);
-    log("✅ Mic muted via Ctrl+Shift+M");
-  } catch (error) {
-    log("ℹ️ Could not mute mic via keyboard shortcut");
+  // Only inspect/mute the in-meeting toolbar when already admitted here; if in the lobby,
+  // joinMeeting() runs ensureTeamsMicMuted(page, "post-admission") once admission completes.
+  if (admittedImmediately) {
+    log("Step 6b: Verifying mic is muted after immediate admission...");
+    await ensureTeamsMicMuted(page, "post-admission");
   }
 
   log("Step 7: Checking current state...");

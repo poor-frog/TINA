@@ -237,6 +237,24 @@
   --tv-json: #b45309;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .tree {
+  --tv-hover: rgba(185, 28, 28, 0.06);
+  --tv-selected-bg: rgba(185, 28, 28, 0.09);
+  --tv-selected-ring: rgba(217, 119, 6, 0.34);
+  --tv-selected-fg: #991b1b;
+  --tv-branch: #e6dac8;
+  --tv-folder: #6c5750;
+  --tv-md: #b45309;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .tree {
+  --tv-selected-bg: rgba(220, 38, 38, 0.2);
+  --tv-selected-ring: rgba(245, 158, 11, 0.32);
+  --tv-selected-fg: #fde68a;
+  --tv-focus: #f59e0b;
+  --tv-md: #fbbf24;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .row {
     transition: none;
