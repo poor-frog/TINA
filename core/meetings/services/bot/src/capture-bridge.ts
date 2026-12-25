@@ -2051,15 +2051,26 @@ export function createSpeakController(
   let micUncertain = false;
   let micTouched = false;
   let micOpen = false;
+  let micPendingOpen = false;
   const setMic = async (on: boolean): Promise<boolean> => {
     const generation = speechGeneration;
+    if (on) micPendingOpen = true;
     const operation = micQueue.then(async () => {
-      if (on && (micUncertain || generation !== speechGeneration)) return false;
-      const nextState = await page.evaluate(setMeetingMicrophone, { desiredOn: on, platform }).catch(() => undefined);
-      const verified = typeof nextState === 'boolean' && nextState === on;
-      if (!verified) console.error(`[bot] speak: microphone state could not be changed (${platform})`);
-      if (!on && verified) micUncertain = false;
-      return verified;
+      try {
+        if (on && (micUncertain || generation !== speechGeneration)) return false;
+        if (on && micOpen) return true;
+        const nextState = await page.evaluate(setMeetingMicrophone, { desiredOn: on, platform }).catch(() => undefined);
+        const verified = typeof nextState === 'boolean' && nextState === on;
+        if (!verified) console.error(`[bot] speak: microphone state could not be changed (${platform})`);
+        if (on && verified) micOpen = true;
+        if (!on && verified) {
+          micOpen = false;
+          micUncertain = false;
+        }
+        return verified;
+      } finally {
+        if (on) micPendingOpen = false;
+      }
     });
     // Keep the actual UI queue serialized: a timed-out evaluate can still click later.
     micQueue = operation.then(() => {}, () => {});
@@ -2088,16 +2099,16 @@ export function createSpeakController(
     run: (micTiming: { micUnmuteStartedAtMs: number; micUnmutedAtMs: number }) => Promise<PlaybackOutcome | void>,
     ready?: Promise<boolean>,
     keepOpen: KeepOpenOption = false,
+    assignedGeneration?: number,
   ): Promise<PlaybackOutcome> => {
       if (!enabled) { console.error('[bot] speak ignored: voiceAgentEnabled is false'); return 'failed'; }
-      const generation = ++speechGeneration;
+      const generation = assignedGeneration ?? ++speechGeneration;
       const shouldKeepOpen = typeof keepOpen === 'function' ? keepOpen : () => !!keepOpen;
       if (ready) {
         const buffered = await ready;
         if (generation !== speechGeneration) return 'stopped';
         if (!buffered) {
-          if (micOpen) {
-            micOpen = false;
+          if (micOpen || micPendingOpen) {
             await setMic(false);
           }
           const now = Date.now();
@@ -2105,7 +2116,7 @@ export function createSpeakController(
         }
       }
       micTouched = true; // Even a failed/timed-out unmute must retain the strict Stop mute check.
-      let verified = micOpen;
+      let verified = micOpen && !micUncertain;
       const micUnmuteStartedAtMs = Date.now();
       let micUnmutedAtMs = micUnmuteStartedAtMs;
       if (!verified) {
@@ -2113,7 +2124,6 @@ export function createSpeakController(
         micUnmutedAtMs = Date.now();
         console.log(`[bot] speak: mic_unmute ok=${verified} durationMs=${micUnmutedAtMs - micUnmuteStartedAtMs}`);
         if (generation !== speechGeneration) return 'stopped';
-        if (verified) micOpen = true;
       } else {
         console.log('[bot] speak: mic_unmute skipped durationMs=0');
       }
@@ -2129,13 +2139,12 @@ export function createSpeakController(
       } finally {
         if (generation === speechGeneration) {
           if (!(shouldKeepOpen() && outcome === 'completed')) {
-            micOpen = false;
             const muted = await setMic(false);
             if (!muted) return 'failed';
           }
-        } else if (micOpen) {
-          micOpen = false;
         }
+        // When preempted by a newer generation, leave physical `micOpen` intact so the
+        // preempting generation inherits it (and closes it cleanly if its ready/playback fails).
       }
   };
   return {
@@ -2153,12 +2162,15 @@ export function createSpeakController(
     async speak(text: string, voice?: string, onStarted?: (timing?: Readonly<SpeechTiming>) => void, timeoutMs?: number, keepOpen?: KeepOpenOption): Promise<PlaybackOutcome> {
       console.log(`[bot] speak request: ${text.length} characters`);
       if (tts.prepare && enabled) {
-        tts.stop();
+        const generation = ++speechGeneration;
+        await tts.stop();
+        if (generation !== speechGeneration) return 'stopped';
         const pending = tts.prepare(text, voice, timeoutMs);
         return play(
           micTiming => pending.play(t => onStarted?.(withMicTiming(t, micTiming)), keepOpen),
           pending.ready,
           keepOpen,
+          generation,
         ).finally(() => pending.cancel());
       }
       return play(
@@ -2170,7 +2182,6 @@ export function createSpeakController(
     async stop(): Promise<void> {
       if (!enabled) return;
       speechGeneration++;
-      micOpen = false;
       await tts.stop();                                       // barge-in: kill playback + re-mute tts_sink
       if (!micTouched) return; // A pre-admission failure has no meeting microphone to manipulate.
       if (!await setMic(false)) throw new Error('Meeting microphone mute could not be verified');

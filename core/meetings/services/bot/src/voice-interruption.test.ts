@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {VoiceInterruption,mergeVoiceRefinement} from './voice-interruption.js';
+import {VoiceTrigger, VOICE_NOTICES} from './voice-trigger.js';
 
 const frame={channel:2,participant:'p',speakerKey:'s',startMs:2000,endMs:2500,text:'Khoan, ý tôi là tuần sau.',final:true};
 test('task refinements are explicit, same-caller and opt in to intent recognition',()=>{
@@ -85,4 +86,27 @@ test('bare pause opens a continuation and a stop remains terminal throughout the
   const value={...frame,startMs:now-600,endMs:now-100};
   assert.equal(guard.feed({...value,text:'Đợi một chút.'},'',true,true)?.question,'');
   assert.equal(stop.feed({...value,text:'TINA dừng.'},'',true,true)?.resume,false);
+});
+
+test('VOICE_NOTICES.wait never opens with a barge-in stop word, fuzzy diacritic echo is suppressed, and follow-up suppresses spoken answer echo',()=>{
+  for (const notice of VOICE_NOTICES.wait) {
+    const guard = new VoiceInterruption({channel:2,participant:'p'},1500,()=>3000);
+    assert.equal(guard.feed({...frame,text:notice},'',true,true),null,`wait notice must not self-interrupt: ${notice}`);
+  }
+  let now = 3000;
+  const fuzzy = new VoiceInterruption({channel:2,participant:'p'},1500,()=>now,5000);
+  fuzzy.observePlayback('Ý mình là phần backend trong tuần này.');
+  now += 3500;
+  // Diacritic variance ("Ý minh la phan backend") within 5s configurable window is still treated as playback echo.
+  assert.equal(fuzzy.feed({...frame,startMs:5000,endMs:5500,text:'Ý minh la phan backend.'},'',true,true),null);
+  // Short 2-word stop command remains interruptible even during active echo window.
+  assert.equal(fuzzy.feed({...frame,startMs:5600,endMs:6000,text:'Dừng lại.'},'Bạn có thể nói dừng lại.',true,true)?.resume,false);
+
+  // VoiceTrigger post-answer follow-up window suppresses echoes of TINA's played answer sentences.
+  let tNow = 2000;
+  const trigger = new VoiceTrigger(() => tNow);
+  trigger.continueAfter(1000, {channel:2, participant:'p'}, 7000, ['Lan phụ trách phần backend cho sprint này.']);
+  assert.equal(trigger.feed({...frame,startMs:1200,endMs:1800,text:'Lan phu trach phan backend cho sprint nay.'}), 'ignore');
+  // Genuine follow-up question from the same caller still passes.
+  assert.equal(trigger.feed({...frame,startMs:1900,endMs:2400,text:'Thế còn phần frontend thì ai làm?'}), 'wake');
 });

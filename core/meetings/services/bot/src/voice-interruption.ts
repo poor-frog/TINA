@@ -1,5 +1,5 @@
 /** Caller-bound speech corrections; backchannels and playback echoes never grant a new turn. */
-import {VoiceTrigger, invocation, type VoiceHypothesis} from './voice-trigger.js';
+import {VoiceTrigger, invocation, isPlaybackEchoText, type VoiceHypothesis} from './voice-trigger.js';
 
 const refinement = /^(?:ý (?:tôi|mình) là|không[\s,]+(?:phải|ý (?:tôi|mình) là)|i mean|bổ sung|thêm|đổi(?: lại)?|sửa(?: lại)?|chỉ (?:lấy|cần|tập trung|tổng hợp|tóm tắt|giữ|xem|đọc|tìm|phần)|only (?:include|summarize|keep|show|read|search)|also (?:include|add)|instead)(?=$|[^\p{L}\p{N}_])/iu;
 export const isVoiceRefinement = (text:string) => refinement.test(text);
@@ -16,26 +16,33 @@ export function mergeVoiceRefinement(original: string, update: string): string |
 export class VoiceInterruption {
   private trigger: VoiceTrigger;
   private expires: number;
-  private playback: Array<{text:string;at:number}> = [];
+  private playback: Array<{raw:string;text:string;at:number}> = [];
+  private readonly echoWindowMs: number;
   constructor(private caller: {channel:number;participant:string}, private after:number,
-    private now:()=>number=Date.now) {
+    private now:()=>number=Date.now, echoWindowMs = 1800) {
+    this.echoWindowMs = Number.isFinite(echoWindowMs) && echoWindowMs >= 500 && echoWindowMs <= 15000 ? echoWindowMs : 1800;
     this.trigger=new VoiceTrigger(now,[],true);
     this.expires=now()+330000;this.reset();
   }
   private reset(){this.trigger.continueAfter(this.after,this.caller,this.expires);}
   observePlayback(spoken:string) {
     const now=this.now();
-    this.playback=this.playback.filter(row=>now-row.at<1800);
+    this.playback=this.playback.filter(row=>now-row.at<this.echoWindowMs);
     if(spoken.trim()) {
       const text=normalized(spoken),previous=this.playback.find(row=>row.text===text);
       if(previous)previous.at=now;
-      else this.playback.push({text,at:now});
-      this.playback=this.playback.slice(-3);
+      else this.playback.push({raw:spoken,text,at:now});
+      this.playback=this.playback.slice(-6);
     }
   }
   isPlaybackEcho(text:string) {
-    return this.playback.some(row=>this.now()-row.at<1800 && (row.text===normalized(text)
-      || text.trim().split(/\s+/u).length>=3 && row.text.includes(normalized(text))));
+    const now = this.now();
+    const norm = normalized(text);
+    return this.playback.some(row => now - row.at < this.echoWindowMs && (
+      row.text === norm
+      || (text.trim().split(/\s+/u).length >= 3 && row.text.includes(norm))
+      || isPlaybackEchoText(text, row.raw)
+    ));
   }
   feed(value:VoiceHypothesis, spoken:string, allowRefinement=false, speaking=false) {
     this.observePlayback(spoken);

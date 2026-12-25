@@ -16,6 +16,8 @@
  */
 
 import { dismissTeamsAvConfirmModal, isTeamsAvConfirmModalVisible } from './modals';
+import { ensureTeamsMicMuted } from './join';
+import { resolvePlatform } from '../index';
 import { teamsContinueWithoutMediaSelectors } from './selectors';
 
 // modals.ts locates the modal via the JOINED selector list — mirror that key.
@@ -77,6 +79,34 @@ function check(name: string, actual: boolean, expected: boolean) {
   const pageWithoutModal = mockPage([]);
   check('no modal → dismissTeamsAvConfirmModal returns false', await dismissTeamsAvConfirmModal(pageWithoutModal), false);
   check('no modal → no click issued', pageWithoutModal.clicks.length === 0, true);
+
+  // 5. resolvePlatform recognizes teams.cloud.microsoft and gov.teams.microsoft.us
+  check('resolvePlatform recognizes teams.cloud.microsoft', resolvePlatform('https://teams.cloud.microsoft/l/meetup-join/19:meeting_abc@thread.v2') === 'teams', true);
+  check('resolvePlatform recognizes gov.teams.microsoft.us', resolvePlatform('https://gov.teams.microsoft.us/l/meetup-join/19:meeting_abc@thread.v2') === 'teams', true);
+
+  // 6. ensureTeamsMicMuted is idempotent (never toggles an already-muted mic ON)
+  {
+    let on = false;
+    let clicks = 0;
+    const prevDoc = (globalThis as any).document;
+    try {
+      const btn = {
+        disabled: false,
+        getAttribute: (k: string) => (k === 'aria-label' ? (on ? 'Mute mic' : 'Unmute mic') : null),
+        click() { clicks++; on = !on; },
+      };
+      (globalThis as any).document = { querySelectorAll: (s: string) => (s === '#microphone-button' ? [btn] : []) };
+      const evalPage: any = { evaluate: async (fn: any) => fn() };
+      check('already-muted Teams mic is untouched', (await ensureTeamsMicMuted(evalPage, 'pre-join')) === 'already-muted', true);
+      check('already-muted click count = 0', clicks === 0 && !on, true);
+
+      on = true;
+      check('hot Teams mic is muted idempotently', (await ensureTeamsMicMuted(evalPage, 'post-admission')) === 'muted', true);
+      check('hot Teams mic clicked once and verified muted', clicks === 1 && !on, true);
+    } finally {
+      (globalThis as any).document = prevDoc;
+    }
+  }
 
   console.log(`\n=== summary: ${passed} passed, ${failed} failed ===`);
   process.exit(failed > 0 ? 1 : 0);

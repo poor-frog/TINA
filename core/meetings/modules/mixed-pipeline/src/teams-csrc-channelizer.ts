@@ -120,13 +120,19 @@ export class TeamsCsrcChannelizer {
   }
 
   /** Return the sole active CSRC when one speaker currently owns the mix; undefined during
-   *  silence or multi-speaker overlap so downstream voice continuity never binds an ambiguous key. */
+   *  silence or multi-speaker overlap (including provisional onset hold) so downstream voice
+   *  continuity never binds an ambiguous key to the wrong speaker. */
   soleActiveCsrc(): number | undefined {
-    if (this.active.size === 1) return this.active.values().next().value;
+    if (this.active.size === 1 && this.provisional.size === 0) return this.active.values().next().value;
     if (this.active.size === 0 && this.provisional.size === 1) {
       return this.provisional.keys().next().value;
     }
     return undefined;
+  }
+
+  /** True while `csrc` is actively routing or provisionally held to receive mixed PCM frames. */
+  isCsrcActive(csrc: number): boolean {
+    return this.active.has(csrc) || this.provisional.has(csrc);
   }
 
   health(): TeamsCsrcChannelizerHealth {

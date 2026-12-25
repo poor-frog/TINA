@@ -165,3 +165,28 @@ def test_activation_threshold_is_point_three(monkeypatch,score,expected):
     engine.feed(1,'caller',np.zeros(1280),1000,0)
     assert any(e['status']=='wake' for e in events) is expected
     engine.close()
+
+
+def test_cross_model_refractory_and_minor_render_quantum_jitter(monkeypatch):
+    streams_by_model = []
+    events = []
+    now = [0.0]
+
+    def factory():
+        row = {'hey_tina': Stream(), 'tina_oi': Stream()}
+        streams_by_model.append(row)
+        return row
+
+    monkeypatch.setattr(kws_shadow, 'load_stream_factory', lambda _: factory)
+    engine = kws_shadow.KwsMonitor(None, events.append, lambda: now[0])
+    # Drop 2 AudioWorklet render quanta (256 samples <= 512 default): stream context is preserved.
+    engine.feed(1, 'caller', np.zeros(1024), 1000, 0)
+    engine.feed(1, 'caller', np.zeros(1024), 1064, 1024 + 256)
+    assert len(streams_by_model) == 1
+    # Both models fire >= 0.3 on the same utterance: shared cross-model refractory emits only 1 wake.
+    streams_by_model[0]['hey_tina'].score = 0.8
+    streams_by_model[0]['tina_oi'].score = 0.7
+    engine.feed(1, 'caller', np.zeros(1280), 1128, 2048 + 256)
+    wakes = [e for e in events if e['status'] == 'wake']
+    assert len(wakes) == 1
+    engine.close()

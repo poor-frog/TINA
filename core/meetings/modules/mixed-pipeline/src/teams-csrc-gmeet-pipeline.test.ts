@@ -620,5 +620,43 @@ await contestedPipeline.dispose();
     JSON.stringify(pHyps));
 }
 
+// ── CSRC deactivating slightly before VAD quietEndMs bridges endpoint without 20s waiting_asr_tail deadlock ──
+{
+  let bNow = 100_000;
+  const bHyps: Array<{ participant?: string | null; startMs: number; endMs: number; final: boolean; text: string }> = [];
+  const bridgePipeline = new TeamsCsrcGmeetPipeline({
+    lookbackMs: 0,
+    flickerHoldMs: 0,
+    onsetGapMs: 1000,
+    buffer: { scheduleSubmissions: false, now: () => bNow, silenceRmsThreshold: 0 },
+    onSegment: () => {},
+    onHypothesis: (h) => bHyps.push({
+      participant: h.participant,
+      startMs: h.startMs,
+      endMs: h.endMs,
+      final: h.final,
+      text: h.text,
+    }),
+    transcribe: async () => ({
+      text: 'TINA ơi kiểm tra báo cáo',
+      language: 'vi',
+      duration: 1.0,
+      segments: [{ text: 'TINA ơi kiểm tra báo cáo', start: 0, end: 1.0 } as any],
+    }),
+  });
+  bridgePipeline.recordTransportEvent({ csrc: 501, active: true, tMs: 100_000 });
+  bridgePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), 100_000);
+  bridgePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), 100_500);
+  // CSRC drops active=false at 101_000; trailing room noise causes mixed-channel VAD quietEndMs at 101_350.
+  bridgePipeline.recordTransportEvent({ csrc: 501, active: false, tMs: 101_000 });
+  bNow = 101_350;
+  bridgePipeline.requestEndpoint(0, 101_350);
+  await new Promise((r) => setTimeout(r, 25));
+  check('requestEndpoint bridges CSRC deactivation lead (350ms <= 1000ms) and emits final hypothesis covering quietEndMs',
+    bHyps.some((h) => h.participant === 'csrc:501' && h.final === true && h.endMs >= 101_350),
+    JSON.stringify(bHyps));
+  await bridgePipeline.dispose();
+}
+
 if (failed > 0) process.exit(1);
 console.log('\n✅ Teams CSRC lanes drive the shared GMeet window without Pyannote.');

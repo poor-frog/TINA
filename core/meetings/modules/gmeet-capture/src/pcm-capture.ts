@@ -108,32 +108,44 @@ export async function createPcmCaptureNode(
     channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers',
     processorOptions: { bufferSize },
   });
-  const epochMs=Date.now()-ctx.currentTime*1000;
-  const performanceEpochMs = Date.now() - performance.now();
-  let firstFrame:number|undefined;
-  let lastCaptureMs:number|undefined;
-  node.port.onmessage = (e:MessageEvent) => {
-    if(e.data instanceof Float32Array) {onPcm(e.data);return;} // old worklet during extension reload
-    const {pcm,startFrame}=e.data ?? {};
-    if(!(pcm instanceof Float32Array)||!Number.isSafeInteger(startFrame)||startFrame<0)return;
+  let epochMs = Date.now() - ctx.currentTime * 1000;
+  let performanceEpochMs = Date.now() - performance.now();
+  let firstFrame: number | undefined;
+  let lastCaptureMs: number | undefined;
+  node.port.onmessage = (e: MessageEvent) => {
+    if (e.data instanceof Float32Array) { onPcm(e.data); return; } // old worklet during extension reload
+    const { pcm, startFrame } = e.data ?? {};
+    if (!(pcm instanceof Float32Array) || !Number.isSafeInteger(startFrame) || startFrame < 0) return;
     firstFrame ??= startFrame as number;
     const frameTime = startFrame / ctx.sampleRate;
+    const frameMs = (pcm.length / ctx.sampleRate) * 1000;
+    const wallStartMs = Date.now() - frameMs;
     const output = ctx.getOutputTimestamp?.();
     const contextTime = output?.contextTime ?? 0;
     const performanceTime = output?.performanceTime ?? 0;
     // AudioContext time can drift or pause relative to the wall clock. Correlate the
     // source sample with the device clock while preserving delayed frame timestamps,
-    // and clamp monotonically so brief getOutputTimestamp() regressions cannot reverse
-    // downstream capture clocks (AudioWindows / Silero VAD).
-    let captureMs = Number.isFinite(contextTime) && contextTime > 0
-      && Number.isFinite(performanceTime) && performanceTime > 0
+    // slew monotonically when the audio clock runs faster than wall time (e.g. Docker/
+    // PulseAudio null-sink +0.96% drift) so timestamps never cross downstream +1s/+5s
+    // future fences, and clamp monotonically against brief backward regressions.
+    const useOutputTimestamp = Number.isFinite(contextTime) && contextTime > 0
+      && Number.isFinite(performanceTime) && performanceTime > 0;
+    let captureMs = useOutputTimestamp
       ? performanceEpochMs + performanceTime + (frameTime - contextTime) * 1000
       : epochMs + frameTime * 1000;
+    const futureLeadMs = captureMs - wallStartMs;
+    const maxFutureLeadMs = useOutputTimestamp ? 500 : 250;
+    if (futureLeadMs > maxFutureLeadMs) {
+      const slewMs = Math.min(futureLeadMs - maxFutureLeadMs, Math.min(20, frameMs * 0.25));
+      if (useOutputTimestamp) performanceEpochMs -= slewMs;
+      else epochMs -= slewMs;
+      captureMs -= slewMs;
+    }
     if (lastCaptureMs !== undefined && captureMs < lastCaptureMs) {
       captureMs = lastCaptureMs;
     }
     lastCaptureMs = captureMs;
-    onPcm(pcm,{startSample:startFrame-firstFrame,captureMs});
+    onPcm(pcm, { startSample: startFrame - firstFrame, captureMs });
   };
   return node;
 }

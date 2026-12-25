@@ -12,7 +12,8 @@ import { waitForGoogleMeetingAdmission, checkForGoogleAdmissionSilent } from "./
 import { knockUntilGoogleAccepts } from "./googlemeet/refusal";
 import { prepareForRecording, leaveGoogleMeet } from "./googlemeet/leave";
 import { startGoogleRemovalMonitor } from "./googlemeet/removal";
-import { joinMicrosoftTeams } from "./msteams/join";
+import { joinMicrosoftTeams, ensureTeamsMicMuted } from "./msteams/join";
+import { isTeamsMeetingUrl } from "./msteams/auth-redirect";
 import { waitForTeamsMeetingAdmission, checkForTeamsAdmissionSilent } from "./msteams/admission";
 import { prepareForRecording as prepareForTeamsRecording, leaveMicrosoftTeams } from "./msteams/leave";
 import { startTeamsRemovalMonitor } from "./msteams/removal";
@@ -53,6 +54,8 @@ export interface JoinOptions {
   /** join as a signed-in user — caller hands in a persistent, logged-in context
    *  (e.g. from @tina/remote-browser); the brick skips guest name-entry. */
   authenticated?: boolean;
+  /** whether voice speaking/assistant is enabled on this bot */
+  voiceAgentEnabled?: boolean;
   waitingRoomTimeoutMs?: number;
   /** turn on the live debug view (VNC pixels on Linux, CDP control anywhere) */
   debug?: boolean;
@@ -62,7 +65,7 @@ export interface JoinOptions {
 /** Infer the platform from the meeting URL. Throws on an unrecognized host. */
 export function resolvePlatform(meetingUrl: string): Platform {
   if (meetingUrl.includes("meet.google.com")) return "google_meet";
-  if (meetingUrl.includes("teams.microsoft.com") || meetingUrl.includes("teams.live.com")) return "teams";
+  if (isTeamsMeetingUrl(meetingUrl)) return "teams";
   // Canonical zoom.us / *.zoom.us only — white-label portals (LFX etc.) can't be
   // inferred from the URL; the embedder passes platform: "zoom" explicitly.
   // Same rule for Jitsi: only the canonical public deployments are inferable —
@@ -94,6 +97,7 @@ export async function joinMeeting(page: Page, opts: JoinOptions): Promise<JoinRe
     botName: opts.botName ?? defaultBotName(),
     passcode: opts.passcode,
     authenticated: opts.authenticated,
+    voiceAgentEnabled: opts.voiceAgentEnabled,
     uiInteractionMode: opts.uiInteractionMode,
     automaticLeave: { waitingRoomTimeout: opts.waitingRoomTimeoutMs ?? 180_000 },
   };
@@ -110,6 +114,9 @@ export async function joinMeeting(page: Page, opts: JoinOptions): Promise<JoinRe
     admitted = await waitForTeamsMeetingAdmission(
       page, botConfig.automaticLeave!.waitingRoomTimeout, botConfig,
     );
+    if (admitted) {
+      await ensureTeamsMicMuted(page, "post-admission");
+    }
   } else if (platform === "zoom") {
     await joinZoomMeeting(page, opts.meetingUrl, botConfig.botName!, botConfig);
     admitted = await waitForZoomMeetingAdmission(
