@@ -28,10 +28,10 @@ POLICY="$(cat <<EOF
     },
     {
       "rulePriority": 2,
-      "description": "Keep newest ${KEEP_TAGGED} tagged images per repository",
+      "description": "Keep newest ${KEEP_TAGGED} rolling main-* tagged images per repository (preserve pinned base tags)",
       "selection": {
         "tagStatus": "tagged",
-        "tagPatternList": ["*"],
+        "tagPrefixList": ["main-"],
         "countType": "imageCountMoreThan",
         "countNumber": ${KEEP_TAGGED}
       },
