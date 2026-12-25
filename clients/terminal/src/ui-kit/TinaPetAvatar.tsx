@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShouldReduceMotion } from "@animate-ui/react/utils/motion";
+import { useUiTheme } from "../app/theme";
 import styles from "./tinaPetAvatar.module.css";
 
 export type TinaPetState = "idle" | "thinking" | "streaming" | "done" | "error";
@@ -50,6 +51,8 @@ export function TinaPetAvatar({
   className,
 }: TinaPetAvatarProps) {
   const reduced = useShouldReduceMotion();
+  const [uiTheme] = useUiTheme();
+  const isTetLion = uiTheme === "tet-2027";
   const rootRef = useRef<HTMLSpanElement>(null);
   const pokeTimerRef = useRef<number>(0);
   const [paused, setPaused] = useState(false);
@@ -122,6 +125,7 @@ export function TinaPetAvatar({
       ref={rootRef}
       className={rootClassName}
       data-testid="tina-pet-avatar"
+      data-mascot={isTetLion ? "tet-lion" : "teeny"}
       data-state={effectiveState}
       data-animated={isAnimated ? "true" : "false"}
       data-paused={paused ? "true" : "false"}
@@ -130,24 +134,176 @@ export function TinaPetAvatar({
       aria-hidden="true"
     >
       {poked && (
-        <svg
-          key={pokeSeq}
-          viewBox="0 0 7 6"
-          fill="none"
-          shapeRendering="crispEdges"
-          className={styles.pokeBurst}
-          aria-hidden="true"
-        >
-          {/* Crisp 7×6 pixel heart */}
-          <rect x="1" y="0" width="2" height="1" className={styles.heart} />
-          <rect x="4" y="0" width="2" height="1" className={styles.heart} />
-          <rect x="0" y="1" width="7" height="2" className={styles.heart} />
-          <rect x="1" y="3" width="5" height="1" className={styles.heart} />
-          <rect x="2" y="4" width="3" height="1" className={styles.heart} />
-          <rect x="3" y="5" width="1" height="1" className={styles.heart} />
-        </svg>
+        isTetLion ? (
+          <svg
+            key={pokeSeq}
+            viewBox="0 0 9 9"
+            fill="none"
+            shapeRendering="crispEdges"
+            className={styles.pokeBurst}
+            aria-hidden="true"
+          >
+            {/* 9×9 pixel golden apricot blossom (Hoa Mai) burst on click-to-pet */}
+            <rect x="4" y="0" width="1" height="3" fill="#F59E0B" />
+            <rect x="4" y="6" width="1" height="3" fill="#F59E0B" />
+            <rect x="0" y="4" width="3" height="1" fill="#F59E0B" />
+            <rect x="6" y="4" width="3" height="1" fill="#F59E0B" />
+            <rect x="2" y="2" width="2" height="2" fill="#FDE047" />
+            <rect x="5" y="2" width="2" height="2" fill="#FDE047" />
+            <rect x="2" y="5" width="2" height="2" fill="#FDE047" />
+            <rect x="5" y="5" width="2" height="2" fill="#FDE047" />
+            <rect x="4" y="4" width="1" height="1" fill="#B91C1C" />
+          </svg>
+        ) : (
+          <svg
+            key={pokeSeq}
+            viewBox="0 0 7 6"
+            fill="none"
+            shapeRendering="crispEdges"
+            className={styles.pokeBurst}
+            aria-hidden="true"
+          >
+            {/* Crisp 7×6 pixel heart */}
+            <rect x="1" y="0" width="2" height="1" className={styles.heart} />
+            <rect x="4" y="0" width="2" height="1" className={styles.heart} />
+            <rect x="0" y="1" width="7" height="2" className={styles.heart} />
+            <rect x="1" y="3" width="5" height="1" className={styles.heart} />
+            <rect x="2" y="4" width="3" height="1" className={styles.heart} />
+            <rect x="3" y="5" width="1" height="1" className={styles.heart} />
+          </svg>
+        )
       )}
 
+      {isTetLion ? (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          shapeRendering="crispEdges"
+          className={styles.svg}
+          aria-hidden="true"
+        >
+          {/* Ground contact shadow */}
+          <rect x="6" y="22" width="12" height="1" className={styles.shadow} />
+
+          <g className={styles.body}>
+            {/* Golden Unicorn/Lion Horn (Sừng Lân vàng đồng) */}
+            <rect x="11" y="0" width="2" height="1" fill="#B45309" />
+            <rect x="10" y="1" width="4" height="2" fill="#F59E0B" />
+            <rect x="11" y="1" width="1" height="1" fill="#FEF3C7" />
+            <rect x="9" y="3" width="6" height="1" fill="#D97706" />
+
+            {/* Fluffy Ivory & Gold Lion Ears + Mane (Tai & Bờm Lân trắng kem) */}
+            <rect x="3" y="4" width="3" height="3" fill="#FFFDF9" />
+            <rect x="3" y="4" width="1" height="2" fill="#D97706" />
+            <rect x="4" y="5" width="1" height="1" fill="#F59E0B" />
+            <rect x="18" y="4" width="3" height="3" fill="#FFFDF9" />
+            <rect x="20" y="4" width="1" height="2" fill="#D97706" />
+            <rect x="19" y="5" width="1" height="1" fill="#F59E0B" />
+
+            {/* Side mane tufts */}
+            <rect x="1" y="8" width="2" height="6" fill="#FFFDF9" />
+            <rect x="1" y="9" width="1" height="4" fill="#FDE68A" />
+            <rect x="2" y="7" width="1" height="8" fill="#D97706" />
+            <rect x="21" y="8" width="2" height="6" fill="#FFFDF9" />
+            <rect x="22" y="9" width="1" height="4" fill="#FDE68A" />
+            <rect x="21" y="7" width="1" height="8" fill="#D97706" />
+
+            {/* Dark lacquer outline around Lion head */}
+            <rect x="6" y="3" width="12" height="1" fill="#631010" />
+            <rect x="4" y="4" width="2" height="1" fill="#631010" />
+            <rect x="18" y="4" width="2" height="1" fill="#631010" />
+            <rect x="3" y="7" width="1" height="9" fill="#631010" />
+            <rect x="20" y="7" width="1" height="9" fill="#631010" />
+            <rect x="5" y="16" width="14" height="1" fill="#631010" />
+
+            {/* Crimson Lacquer Lion Head (Đầu Lân Đỏ Son #B91C1C) */}
+            <rect x="5" y="4" width="14" height="12" fill="#B91C1C" />
+            <rect x="4" y="6" width="16" height="10" fill="#B91C1C" />
+            <rect x="6" y="4" width="12" height="2" fill="#DC2626" />
+            {/* Forehead golden mirror emblem (Gương trán Lân) */}
+            <rect x="10" y="5" width="4" height="2" fill="#F59E0B" />
+            <rect x="11" y="5" width="2" height="1" fill="#FEF3C7" />
+
+            {/* Gold embroidered eyebrows (Lông mày Lân nhũ vàng) */}
+            <rect x="6" y="7" width="4" height="1" fill="#FDE047" />
+            <rect x="14" y="7" width="4" height="1" fill="#FDE047" />
+            <rect x="5" y="8" width="1" height="1" fill="#D97706" />
+            <rect x="18" y="8" width="1" height="1" fill="#D97706" />
+
+            {/* Warm dark face recess behind expressive eyes */}
+            <rect x="6" y="8" width="12" height="5" fill="#2A0E0E" />
+            <rect x="5" y="9" width="1" height="3" fill="#991B1B" />
+            <rect x="18" y="9" width="1" height="3" fill="#991B1B" />
+
+            {/* Golden pom-pom nose + rosy cheeks */}
+            <rect x="10" y="12" width="4" height="2" fill="#F59E0B" />
+            <rect x="11" y="12" width="2" height="1" fill="#FEF3C7" />
+            <rect x="5" y="13" width="2" height="1" fill="#FB7185" />
+            <rect x="17" y="13" width="2" height="1" fill="#FB7185" />
+
+            {/* Fluffy ivory Lion beard / collar + golden festive bell */}
+            <rect x="5" y="15" width="14" height="2" fill="#FFFDF9" />
+            <rect x="6" y="17" width="12" height="2" fill="#FDE68A" />
+            <rect x="7" y="16" width="10" height="2" fill="#FFFDF9" />
+            <rect x="11" y="17" width="2" height="2" fill="#D97706" />
+            <rect x="11" y="17" width="1" height="1" fill="#FEF3C7" />
+
+            {/* Dancing crimson-gold paws */}
+            <rect x="6" y="19" width="4" height="2" fill="#991B1B" />
+            <rect x="7" y="19" width="2" height="1" fill="#F59E0B" />
+            <rect x="6" y="21" width="4" height="1" fill="#631010" />
+            <rect x="14" y="19" width="4" height="2" fill="#991B1B" />
+            <rect x="15" y="19" width="2" height="1" fill="#F59E0B" />
+            <rect x="14" y="21" width="4" height="1" fill="#631010" />
+
+            {/* Live expressions inside Con Lân's eyes */}
+            {effectiveState === "streaming" ? (
+              <g>
+                <rect x="7" y="9" width="1" height="3" fill="#FDE047" className={`${styles.eqBar} ${styles.eqBar1}`} />
+                <rect x="9" y="8" width="1" height="4" fill="#F59E0B" className={`${styles.eqBar} ${styles.eqBar2}`} />
+                <rect x="11" y="8" width="2" height="4" fill="#FEF3C7" className={`${styles.eqBar} ${styles.eqBar3}`} />
+                <rect x="14" y="8" width="1" height="4" fill="#F59E0B" className={`${styles.eqBar} ${styles.eqBar4}`} />
+                <rect x="16" y="9" width="1" height="3" fill="#FDE047" className={`${styles.eqBar} ${styles.eqBar5}`} />
+              </g>
+            ) : effectiveState === "error" ? (
+              <g>
+                <rect x="7" y="9" width="1" height="1" fill="#FCA5A5" />
+                <rect x="9" y="9" width="1" height="1" fill="#FCA5A5" />
+                <rect x="8" y="10" width="1" height="1" fill="#FCA5A5" />
+                <rect x="7" y="11" width="1" height="1" fill="#FCA5A5" />
+                <rect x="9" y="11" width="1" height="1" fill="#FCA5A5" />
+                <rect x="14" y="9" width="1" height="1" fill="#FCA5A5" />
+                <rect x="16" y="9" width="1" height="1" fill="#FCA5A5" />
+                <rect x="15" y="10" width="1" height="1" fill="#FCA5A5" />
+                <rect x="14" y="11" width="1" height="1" fill="#FCA5A5" />
+                <rect x="16" y="11" width="1" height="1" fill="#FCA5A5" />
+              </g>
+            ) : effectiveState === "done" ? (
+              <g>
+                {/* Happy Lion ^ ^ crescent eyes */}
+                <rect x="7" y="10" width="1" height="1" fill="#FEF3C7" />
+                <rect x="8" y="9" width="1" height="1" fill="#FEF3C7" />
+                <rect x="9" y="10" width="1" height="1" fill="#FEF3C7" />
+                <rect x="14" y="10" width="1" height="1" fill="#FEF3C7" />
+                <rect x="15" y="9" width="1" height="1" fill="#FEF3C7" />
+                <rect x="16" y="10" width="1" height="1" fill="#FEF3C7" />
+              </g>
+            ) : (
+              <g className={styles.eyes}>
+                {/* Big sparkling Lion Dance eyes */}
+                <rect x="7" y="9" width="3" height="3" fill="#FFFDF9" />
+                <rect x="8" y="9" width="2" height="2" fill="#1F1412" />
+                <rect x="8" y="9" width="1" height="1" fill="#FEF3C7" />
+                <rect x="14" y="9" width="3" height="3" fill="#FFFDF9" />
+                <rect x="14" y="9" width="2" height="2" fill="#1F1412" />
+                <rect x="14" y="9" width="1" height="1" fill="#FEF3C7" />
+              </g>
+            )}
+          </g>
+        </svg>
+      ) : (
       <svg
         width={size}
         height={size}
@@ -288,6 +444,7 @@ export function TinaPetAvatar({
           )}
         </g>
       </svg>
+      )}
     </span>
   );
 }

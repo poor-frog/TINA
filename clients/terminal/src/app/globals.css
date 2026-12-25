@@ -4,6 +4,7 @@
 @import "../../../../branding/tokens.css";
 @import "../surfaces/today.tokens.css";
 @import "./terminalColors.css";
+@import "../web/tet/tet-2027.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
