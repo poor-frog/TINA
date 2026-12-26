@@ -11,7 +11,7 @@
  *
  *  The first calendar action starts Google's read-only OAuth flow, then opens Settings so the
  *  user can choose which calendars to sync. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { presentError, readApiFailure } from "./apiClient";
 import { defaultBotName } from "./defaultBotName";
 import { useService } from "../platform";
@@ -64,6 +64,11 @@ function DropBotInline() {
   const [sent, setSent] = useState<null | "sending" | "ok" | "err">(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [denial, setDenial] = useState<ServiceDenialPresentation | null>(null);
+  const refreshTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  useEffect(() => () => {
+    for (const id of refreshTimersRef.current) clearTimeout(id);
+    refreshTimersRef.current = [];
+  }, []);
   const send = async () => {
     const u = url.trim();
     if (!u || sent === "sending") return;
@@ -78,7 +83,8 @@ function DropBotInline() {
       });
       if (r.ok) {
         setSent("ok"); setUrl("");
-        refreshMeetings(); setTimeout(refreshMeetings, 2000); setTimeout(refreshMeetings, 6000);
+        refreshMeetings();
+        refreshTimersRef.current.push(setTimeout(refreshMeetings, 2000), setTimeout(refreshMeetings, 6000));
       } else {
         setSent("err");
         if (r.status === 429) setMsg("You're at your meeting limit. Stop one first.");

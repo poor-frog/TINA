@@ -142,10 +142,19 @@ describe("Gói 3 — Artifact, Voice Selector + Persona, Transcription Sync + Au
     expect(createUrl).toHaveBeenCalledTimes(1);
     // Deferred revoke for Safari/WebKit compatibility
     expect(revokeUrl).not.toHaveBeenCalled();
-    const revokeTimer = setTimeoutSpy.mock.calls.find(([, delay]) => delay === 1500);
-    expect(revokeTimer).toBeTruthy();
-    (revokeTimer?.[0] as () => void)();
+    const revokeIdx = setTimeoutSpy.mock.calls.findIndex(([, delay]) => delay === 1500);
+    expect(revokeIdx).toBeGreaterThanOrEqual(0);
+    const revokeTimerId = setTimeoutSpy.mock.results[revokeIdx]?.value as ReturnType<typeof window.setTimeout> | undefined;
+    if (revokeTimerId !== undefined) window.clearTimeout(revokeTimerId);
+    const revokeCallback = setTimeoutSpy.mock.calls[revokeIdx]?.[0] as () => void;
+    // Replacing global URL before the deferred revoke fires must NOT leak into a later stub.
+    const nextRevokeUrl = vi.fn();
+    vi.stubGlobal("URL", class extends URL { static createObjectURL = createUrl; static revokeObjectURL = nextRevokeUrl; });
+    revokeCallback();
+    revokeCallback();
+    expect(revokeUrl).toHaveBeenCalledTimes(1);
     expect(revokeUrl).toHaveBeenCalledWith("blob:artifact-md");
+    expect(nextRevokeUrl).not.toHaveBeenCalled();
     setTimeoutSpy.mockRestore();
 
     fireEvent.click(within(pane).getByRole("button", { name: "Save artifact to Knowledge" }));

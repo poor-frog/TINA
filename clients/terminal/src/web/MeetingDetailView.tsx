@@ -3359,6 +3359,7 @@ export function MeetingDetailView({
       const filename = formatMeetingNotesFilename(title, meetingCode);
       const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
       const url = URL.createObjectURL(blob);
+      const revokeObjectURL = typeof URL.revokeObjectURL === "function" ? URL.revokeObjectURL.bind(URL) : null;
       const anchor = document.createElement("a");
       anchor.href = url;
       anchor.download = filename;
@@ -3366,7 +3367,13 @@ export function MeetingDetailView({
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      let revoked = false;
+      const revoke = () => {
+        if (revoked) return;
+        revoked = true;
+        revokeObjectURL?.(url);
+      };
+      window.setTimeout(revoke, 1000);
       emitWebToast({ message: `Downloaded ${filename}`, tone: "success" });
     } catch {
       emitWebToast({ message: "Could not download Markdown file.", tone: "error" });
