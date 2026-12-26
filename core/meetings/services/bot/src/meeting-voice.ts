@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Invocation } from './config.js';
 import type { Act } from './contracts.js';
 import type { SpeakController } from './capture-bridge.js';
-import { VoiceTrigger, speechSentences, turnPauseMs, voiceProgressNotice, VOICE_NOTICES, VOICE_SERVICE_ERROR, isFixedVoiceNotice, type VoiceHypothesis } from './voice-trigger.js';
+import { VoiceTrigger, speechSentences, turnPauseMs, voiceProgressNotice, VOICE_NOTICES, VOICE_SERVICE_ERROR, isFixedVoiceNotice, isNoticeEchoText, isPlaybackEchoText, type VoiceHypothesis } from './voice-trigger.js';
 import {VoiceInterruption, mergeVoiceRefinement, isVoiceRefinement} from './voice-interruption.js';
 import type { SpeechReporter } from './speech-status.js';
 import { AudioDiagnostics, type AudioSnapshot } from './audio-diagnostics.js';
@@ -110,9 +110,13 @@ export function nativeVoiceWorker(event: (value: Record<string, unknown>) => voi
       ? ['-m', 'tina_meeting_voice.bot', directory, '--vad-kws']
       : ['-m', 'tina_meeting_voice.bot', mode === 'vad' ? directory : directory + '/livekit-tina-v1',
           mode === 'vad' ? '--vad-only' : '--kws'];
+  const childEnv: NodeJS.ProcessEnv = { PATH: env.PATH, PYTHONUNBUFFERED: '1' };
+  if (env.KWS_MAX_SAMPLE_JUMP_SAMPLES !== undefined && env.KWS_MAX_SAMPLE_JUMP_SAMPLES.trim() !== '') {
+    childEnv.KWS_MAX_SAMPLE_JUMP_SAMPLES = env.KWS_MAX_SAMPLE_JUMP_SAMPLES.trim();
+  }
   const child: ChildProcessWithoutNullStreams = spawn(env.TINA_VOICE_PYTHON || '/opt/tina-voice/bin/python',
     args,
-    { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: env.PATH, PYTHONUNBUFFERED: '1' } });
+    { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv });
   let buffer = '', closed = false, lastErrClass: string | undefined, stderrBytes = 0;
   let vadReady = false, kwsSettled = false;
   const maxPending = mode === 'turn' ? 720_000 : mode === 'vad-kws' ? 262_144 : 128_000;
@@ -157,10 +161,11 @@ export function nativeVoiceWorker(event: (value: Record<string, unknown>) => voi
       if (closed) return;
     }
   });
+  const controlMaxPending = maxPending + 65_536;
   const worker: VoiceWorker = {
     send(message) {
       if (closed) return false;
-      if (child.stdin.writableLength > maxPending) { fail('input_backpressure'); return false; }
+      if (child.stdin.writableLength > controlMaxPending) { fail('input_backpressure'); return false; }
       child.stdin.write(JSON.stringify(message) + '\n');
       return true;
     },
@@ -188,6 +193,7 @@ export function nativeVoiceWorker(event: (value: Record<string, unknown>) => voi
         return true;
       }
       backpressureSince = undefined;
+      droppedFrames = 0;
       child.stdin.write(encodeBinaryAudioFrame(frame));
       return true;
     };
@@ -533,11 +539,27 @@ export class MeetingVoice {
     for (const value of buffered) this.hypothesis(value);
   }
 
+  private waitingCallerActive(now = Date.now()): boolean {
+    const c = this.waitingCaller;
+    if (!c) return false;
+    const deadline = c.speechStarted === undefined ? c.expires : Math.max(c.expires, c.speechStarted + FOLLOW_UP_SPEECH_BUDGET_MS);
+    return now < deadline;
+  }
+
   private listen() {
     if (!this.vadListening || this.kwsEnabled && this.kwsStatus !== 'ready' || !['OFF', 'QUIET'].includes(this.state)) return;
-    const caller = this.waitingCaller && Date.now() < this.waitingCaller.expires ? this.waitingCaller : undefined;
+    const caller = this.waitingCallerActive() ? this.waitingCaller : undefined;
     const buffered = caller ? this.continuationHypotheses : [];
-    if (caller) this.trigger.continueAfter(caller.after, {channel: caller.channel, participant: caller.participant}, caller.expires, caller.recentPlayback);
+    if (caller) {
+      this.trigger.continueAfter(
+        caller.after,
+        {channel: caller.channel, participant: caller.participant},
+        caller.expires,
+        caller.recentPlayback,
+        caller.speechStarted,
+        resolveEchoWindowMs(),
+      );
+    }
     else { this.trigger.reset(Date.now()); this.activity.clear(); }
     this.waitingCaller = undefined; this.continuationHypotheses = []; this.recent.clear();
     this.setState('LISTENING'); this.diagnose(this.idleDiagnostic??'listening');this.idleDiagnostic=undefined;
@@ -819,10 +841,11 @@ export class MeetingVoice {
       if (event.speech && !wasSpeaking && this.state === 'QUIET' && this.waitingCaller
           && this.waitingCaller.channel === channel && Date.now() < this.waitingCaller.expires) {
         const input = this.inputs.get(channel);
-        const sameCaller = !this.waitingCaller.participant || !input?.participant || input.participant === this.waitingCaller.participant;
+        const sameCaller = this.waitingCaller.participant
+          ? Boolean(input && Math.abs(input.endMs - event.stamp) <= 1500 && input.participant === this.waitingCaller.participant)
+          : true;
         if (sameCaller && event.stamp >= this.waitingCaller.after) {
           this.waitingCaller.speechStarted ??= Date.now();
-          this.waitingCaller.expires = Math.max(this.waitingCaller.expires, this.waitingCaller.speechStarted + FOLLOW_UP_SPEECH_BUDGET_MS);
         }
       }
       this.activity.set(channel, { speech: event.speech, stamp: event.stamp, receivedAtMs: Date.now(),
@@ -859,11 +882,19 @@ export class MeetingVoice {
       return;
     }
     if (!this.closed && this.worker && this.state === 'QUIET' && this.waitingCaller
-        && Date.now() < this.waitingCaller.expires && value.channel === this.waitingCaller.channel) {
-      const sameCaller = !this.waitingCaller.participant || !value.participant || value.participant === this.waitingCaller.participant;
-      if (sameCaller && Number.isFinite(value.endMs) && value.endMs >= this.waitingCaller.after && value.text.trim()) {
+        && this.waitingCallerActive() && value.channel === this.waitingCaller.channel) {
+      const sameCaller = this.waitingCaller.participant
+        ? value.participant === this.waitingCaller.participant
+        : true;
+      const trimmed = value.text.trim();
+      const withinEcho = Date.now() - this.waitingCaller.after <= resolveEchoWindowMs();
+      const isEcho = !trimmed
+        || isFixedVoiceNotice(trimmed)
+        || isNoticeEchoText(trimmed)
+        || (withinEcho && Boolean(this.waitingCaller.recentPlayback?.some(spoken => isPlaybackEchoText(trimmed, spoken))));
+      if (sameCaller && !isEcho && Date.now() < this.waitingCaller.expires
+          && Number.isFinite(value.endMs) && value.endMs >= this.waitingCaller.after) {
         this.waitingCaller.speechStarted ??= Date.now();
-        this.waitingCaller.expires = Math.max(this.waitingCaller.expires, this.waitingCaller.speechStarted + FOLLOW_UP_SPEECH_BUDGET_MS);
       }
       if (this.continuationHypotheses.length >= 8) this.continuationHypotheses.shift();
       this.continuationHypotheses.push(value);
@@ -1195,7 +1226,7 @@ export class MeetingVoice {
           const keepOpen = hasNext && Boolean(pending);
           const playback = prepared ? prepared.play(onStarted, keepOpen) : this.speak.speak(sentence, 'auto', onStarted);
           const result = await playback;
-          keptOpen = keepOpen && result === 'completed';
+          keptOpen = result === 'completed' ? keepOpen : keptOpen;
           if (!live()) return;
           await started;
           if (result === 'failed' && prefetched && attempt === 0 && !sentenceStarted
@@ -1230,7 +1261,7 @@ export class MeetingVoice {
       if (answer.reason==='clarification_exhausted') this.idleDiagnostic='dialogue_paused';
       else if (serviceFailure) this.idleDiagnostic='answer_failed';
       if (caller?.participant && speakerKey && (answer.clarification || !unanswered)) {
-        const playedEchoes = this.playedText ? speechSentences(this.playedText).slice(-6) : [];
+        const playedEchoes = this.playedText ? speechSentences(this.playedText).slice(-2) : [];
         this.waitingCaller = {
           channel: caller.channel,
           participant: caller.participant,

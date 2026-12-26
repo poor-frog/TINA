@@ -136,10 +136,16 @@ export async function createPcmCaptureNode(
     const futureLeadMs = captureMs - wallStartMs;
     const maxFutureLeadMs = useOutputTimestamp ? 500 : 250;
     if (futureLeadMs > maxFutureLeadMs) {
-      const slewMs = Math.min(futureLeadMs - maxFutureLeadMs, Math.min(20, frameMs * 0.25));
-      if (useOutputTimestamp) performanceEpochMs -= slewMs;
-      else epochMs -= slewMs;
-      captureMs -= slewMs;
+      const maxSlewMs = Math.min(futureLeadMs - maxFutureLeadMs, Math.min(20, frameMs * 0.25));
+      const maxAllowedBackward = lastCaptureMs !== undefined ? Math.max(0, captureMs - lastCaptureMs) : maxSlewMs;
+      const slewMs = Math.min(maxSlewMs, maxAllowedBackward);
+      if (slewMs > 0) {
+        // Apply only the realized slew to both epochs so partial flushes never over-slew and
+        // toggling useOutputTimestamp does not jump between diverged clocks.
+        performanceEpochMs -= slewMs;
+        epochMs -= slewMs;
+        captureMs -= slewMs;
+      }
     }
     if (lastCaptureMs !== undefined && captureMs < lastCaptureMs) {
       captureMs = lastCaptureMs;

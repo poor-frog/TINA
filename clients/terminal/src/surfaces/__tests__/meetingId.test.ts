@@ -101,6 +101,15 @@ describe("parseMeetingInput", () => {
       platform: "teams",
       native_meeting_id: "33832851446746",
     });
+    // P1-16: Malformed %ZZ in query must not break classic thread path decoding, and fragment thread ID must not shadow /meet/<id>.
+    expect(parseMeetingInput("https://teams.cloud.microsoft/l/meetup-join/19%3ameeting_NjM4YjM5%3d%3d%40thread.v2/0?context=%ZZ")).toEqual({
+      platform: "teams",
+      native_meeting_id: "19:meeting_NjM4YjM5==@thread.v2",
+    });
+    expect(parseMeetingInput("https://teams.microsoft.com/meet/9387167464734?p=abc#19:meeting_other@thread.v2")).toEqual({
+      platform: "teams",
+      native_meeting_id: "9387167464734",
+    });
   });
 
   it("parses a meet.jit.si room URL (case + encoding preserved)", () => {

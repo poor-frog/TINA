@@ -6,6 +6,32 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { useTetEffects, useUiTheme } from "../../app/theme";
 import { TetApricotIcon, TetLanternIcon, TetSealIcon } from "./TetIcons";
 
+/** Pause CSS decorative animations whenever the browser tab is hidden (Animate UI rule A4). */
+function usePageHidden(): boolean {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () => setHidden(document.visibilityState === "hidden");
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
+  return hidden;
+}
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => setReduced(mq.matches);
+    sync();
+    mq.addEventListener?.("change", sync);
+    return () => mq.removeEventListener?.("change", sync);
+  }, []);
+  return reduced;
+}
+
 interface PetalSpec {
   id: number;
   kind: "mai" | "dao";
@@ -60,6 +86,7 @@ const DONG_SON_BIRDS = Array.from({ length: 8 }, (_, i) => i * 45);
 export function TetHeaderLanterns({ variant = "app" }: { variant?: "app" | "landing" }) {
   const [uiTheme] = useUiTheme();
   const [effectsEnabled] = useTetEffects();
+  const pageHidden = usePageHidden();
   const baseId = useId();
   if (uiTheme !== "tet-2027") return null;
 
@@ -72,7 +99,7 @@ export function TetHeaderLanterns({ variant = "app" }: { variant?: "app" | "land
 
   return (
     <div
-      className={`tet-header-lanterns tet-header-lanterns--${variant}${effectsEnabled ? "" : " is-static"}`}
+      className={`tet-header-lanterns tet-header-lanterns--${variant}${effectsEnabled ? "" : " is-static"}${pageHidden ? " is-paused" : ""}`}
       aria-hidden="true"
     >
       {/* Tall primary crimson silk lantern */}
@@ -123,11 +150,12 @@ export function TetHeaderLanterns({ variant = "app" }: { variant?: "app" | "land
 export function TetHeroDecor({ variant = "home" }: { variant?: "home" | "landing" }) {
   const [uiTheme] = useUiTheme();
   const [effectsEnabled] = useTetEffects();
+  const pageHidden = usePageHidden();
   if (uiTheme !== "tet-2027") return null;
 
   return (
     <div
-      className={`tet-hero-decor tet-hero-decor--${variant}${effectsEnabled ? "" : " is-static"}`}
+      className={`tet-hero-decor tet-hero-decor--${variant}${effectsEnabled ? "" : " is-static"}${pageHidden ? " is-paused" : ""}`}
       aria-hidden="true"
     >
       {/* Trống Đồng Đông Sơn bronze drum sunburst watermark */}
@@ -238,6 +266,7 @@ export function TetHeroDecor({ variant = "home" }: { variant?: "home" | "landing
 export function TetGreetingBadge({ lang = "vi" }: { lang?: "vi" | "en" }) {
   const [uiTheme] = useUiTheme();
   const [effectsEnabled] = useTetEffects();
+  const reducedMotion = usePrefersReducedMotion();
   const [burstKey, setBurstKey] = useState(0);
   const timerRef = useRef<number>(0);
 
@@ -254,9 +283,10 @@ export function TetGreetingBadge({ lang = "vi" }: { lang?: "vi" | "en" }) {
       ? "Happy Lunar New Year 2027 · Đinh Mùi"
       : "Chúc Mừng Năm Mới 2027 · Đinh Mùi";
   const secondary = lang === "en" ? "Xuân An Khang" : "Happy Lunar New Year";
+  const interactive = effectsEnabled && !reducedMotion;
 
   const triggerSparkle = () => {
-    if (!effectsEnabled) return;
+    if (!interactive) return;
     if (timerRef.current) window.clearTimeout(timerRef.current);
     setBurstKey((n) => n + 1);
     timerRef.current = window.setTimeout(() => {
@@ -265,14 +295,8 @@ export function TetGreetingBadge({ lang = "vi" }: { lang?: "vi" | "en" }) {
     }, 820);
   };
 
-  return (
-    <button
-      type="button"
-      className={`tet-greeting-badge${effectsEnabled ? "" : " is-static"}`}
-      aria-label={`${primary} — ${secondary}`}
-      title="Chúc Mừng Năm Mới 2027 · Bấm để thả tia pháo hoa xuân"
-      onClick={triggerSparkle}
-    >
+  const inner = (
+    <>
       <span className="tet-greeting-sheen" aria-hidden="true" />
       <span className="tet-greeting-seal" aria-hidden="true">
         <TetSealIcon size={17} />
@@ -284,7 +308,7 @@ export function TetGreetingBadge({ lang = "vi" }: { lang?: "vi" | "en" }) {
         <TetApricotIcon size={14} />
       </span>
 
-      {burstKey > 0 && (
+      {interactive && burstKey > 0 && (
         <span key={burstKey} className="tet-sparkle-burst" aria-hidden="true">
           <i style={{ "--sx": "-28px", "--sy": "-18px", "--sc": "#F59E0B" } as CSSProperties} />
           <i style={{ "--sx": "-10px", "--sy": "-26px", "--sc": "#DC2626" } as CSSProperties} />
@@ -294,67 +318,91 @@ export function TetGreetingBadge({ lang = "vi" }: { lang?: "vi" | "en" }) {
           <i style={{ "--sx": "-20px", "--sy": "14px", "--sc": "#F59E0B" } as CSSProperties} />
         </span>
       )}
+    </>
+  );
+
+  if (!interactive) {
+    return (
+      <div
+        className="tet-greeting-badge is-static"
+        aria-label={`${primary} — ${secondary}`}
+        title={primary}
+      >
+        {inner}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="tet-greeting-badge"
+      aria-label={`${primary} — ${secondary}`}
+      title="Chúc Mừng Năm Mới 2027 · Bấm để thả tia pháo hoa xuân"
+      onClick={triggerSparkle}
+    >
+      {inner}
     </button>
   );
 }
 
 /** Sparse, gentle falling apricot & peach petals + warm golden spring motes across background.
- *  Pure CSS animations, zero canvas RAF loops, pointer-events: none. */
+ *  Pure CSS animations, zero canvas RAF loops, shared SVG defs, pauses when tab is hidden. */
 export function TetPetalsLayer() {
   const [uiTheme] = useUiTheme();
   const [effectsEnabled] = useTetEffects();
+  const pageHidden = usePageHidden();
   const baseId = useId();
   if (uiTheme !== "tet-2027" || !effectsEnabled) return null;
 
+  const maiGradId = `${baseId}-mai`;
+  const daoGradId = `${baseId}-dao`;
+
   return (
-    <div className="tet-petals-layer" aria-hidden="true">
-      {TET_PETALS.map((p) => {
-        const gradId = `${baseId}-p-${p.id}`;
-        return (
-          <span
-            key={p.id}
-            className={`tet-petal tet-petal--${p.kind}`}
-            style={
-              {
-                left: `${p.leftPct}%`,
-                width: `${p.size}px`,
-                height: `${p.size}px`,
-                "--tet-dur": `${p.durationSec}s`,
-                "--tet-delay": `${p.delaySec}s`,
-                "--tet-drift": `${p.driftPx}px`,
-                "--tet-op": p.opacity,
-              } as CSSProperties
-            }
-          >
-            <svg viewBox="0 0 16 16" fill="none" width="100%" height="100%">
-              {p.kind === "mai" ? (
-                <path
-                  d="M8 1.5C11.4 2.4 13.8 5.5 13 9.1C12.2 12.6 9.1 14.7 6 13.9C3.2 13.1 2.1 9.8 3.2 6.5C4.1 3.7 6 2 8 1.5Z"
-                  fill={`url(#${gradId})`}
-                />
-              ) : (
-                <path
-                  d="M8 1.8C11.6 3 13.6 6.5 12.2 10.2C11.1 13 8.1 14.5 5.4 13.5C3.1 12.6 2.5 9.2 3.8 6.2C4.8 3.8 6.4 2.3 8 1.8Z"
-                  fill={`url(#${gradId})`}
-                />
-              )}
-              <defs>
-                {p.kind === "mai" ? (
-                  <linearGradient id={gradId} x1="2" y1="2" x2="14" y2="14" gradientUnits="userSpaceOnUse">
-                    <stop stopColor="#FDE047" />
-                    <stop offset="1" stopColor="#D97706" />
-                  </linearGradient>
-                ) : (
-                  <linearGradient id={gradId} x1="2" y1="2" x2="14" y2="14" gradientUnits="userSpaceOnUse">
-                    <stop stopColor="#FECDD3" />
-                    <stop offset="1" stopColor="#FB7185" />
-                  </linearGradient>
-                )}
-              </defs>
-            </svg>
-          </span>
-        );
-      })}
+    <div className={`tet-petals-layer${pageHidden ? " is-paused" : ""}`} aria-hidden="true">
+      <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
+        <defs>
+          <linearGradient id={maiGradId} x1="2" y1="2" x2="14" y2="14" gradientUnits="userSpaceOnUse">
+            <stop stopColor="#FDE047" />
+            <stop offset="1" stopColor="#D97706" />
+          </linearGradient>
+          <linearGradient id={daoGradId} x1="2" y1="2" x2="14" y2="14" gradientUnits="userSpaceOnUse">
+            <stop stopColor="#FECDD3" />
+            <stop offset="1" stopColor="#FB7185" />
+          </linearGradient>
+        </defs>
+      </svg>
+      {TET_PETALS.map((p) => (
+        <span
+          key={p.id}
+          className={`tet-petal tet-petal--${p.kind}`}
+          style={
+            {
+              left: `${p.leftPct}%`,
+              width: `${p.size}px`,
+              height: `${p.size}px`,
+              "--tet-dur": `${p.durationSec}s`,
+              "--tet-delay": `${p.delaySec}s`,
+              "--tet-drift": `${p.driftPx}px`,
+              "--tet-op": p.opacity,
+            } as CSSProperties
+          }
+        >
+          <svg viewBox="0 0 16 16" fill="none" width="100%" height="100%">
+            {p.kind === "mai" ? (
+              <path
+                d="M8 1.5C11.4 2.4 13.8 5.5 13 9.1C12.2 12.6 9.1 14.7 6 13.9C3.2 13.1 2.1 9.8 3.2 6.5C4.1 3.7 6 2 8 1.5Z"
+                fill={`url(#${maiGradId})`}
+              />
+            ) : (
+              <path
+                d="M8 1.8C11.6 3 13.6 6.5 12.2 10.2C11.1 13 8.1 14.5 5.4 13.5C3.1 12.6 2.5 9.2 3.8 6.2C4.8 3.8 6.4 2.3 8 1.8Z"
+                fill={`url(#${daoGradId})`}
+              />
+            )}
+          </svg>
+        </span>
+      ))}
       {TET_MOTES.map((m) => (
         <span
           key={`mote-${m.id}`}

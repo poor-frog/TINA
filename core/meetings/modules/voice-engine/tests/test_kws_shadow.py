@@ -189,4 +189,7 @@ def test_cross_model_refractory_and_minor_render_quantum_jitter(monkeypatch):
     engine.feed(1, 'caller', np.zeros(1280), 1128, 2048 + 256)
     wakes = [e for e in events if e['status'] == 'wake']
     assert len(wakes) == 1
+    # P2-4: Backward sample regression (even within max_jump) MUST reset the acoustic stream.
+    engine.feed(1, 'caller', np.zeros(1024), 1192, 2048)
+    assert len(streams_by_model) == 2
     engine.close()

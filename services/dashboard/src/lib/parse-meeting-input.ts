@@ -47,7 +47,7 @@ export function parseMeetingInput(input: string): ParsedMeetingInput | null {
   }
 
   // Direct Teams classic thread ID (19:meeting_...@thread.v2)
-  if (/^19:meeting_[^@%\s/]+@thread\.v2$/i.test(trimmed)) {
+  if (/^19:meeting_[^@%\s/]{1,256}@thread\.v2$/i.test(trimmed)) {
     return { platform: "teams", meetingId: trimmed };
   }
 
@@ -59,21 +59,36 @@ export function parseMeetingInput(input: string): ParsedMeetingInput | null {
     parsedUrl = null;
   }
   if (parsedUrl && isTeamsHost(parsedUrl.hostname.toLowerCase())) {
-    const decoded = safeDecode(trimmed);
-    const threadMatch = decoded.match(/19:meeting_[^@%\s/]+@thread\.v2/i);
+    if (!["https:", "http:"].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password || parsedUrl.port) {
+      return null;
+    }
+    const pathSegments = parsedUrl.pathname.split("/").filter(Boolean).map(safeDecode);
+    const threadSegment = pathSegments.find((seg) => /^19:meeting_[^@%\s/]{1,256}@thread\.v2$/i.test(seg));
     const shortMatch = parsedUrl.pathname.match(/\/meet\/([^/?#]+)/i);
     const passcodeMatch = trimmed.match(/[?&]p=([^&#]+)/i);
     const passcode = passcodeMatch ? safeDecode(passcodeMatch[1]) : undefined;
     const originalUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-    if (threadMatch) {
-      return { platform: "teams", meetingId: threadMatch[0], passcode, originalUrl };
+    if (threadSegment) {
+      return { platform: "teams", meetingId: threadSegment, passcode, originalUrl };
     }
     if (shortMatch) {
-      return { platform: "teams", meetingId: safeDecode(shortMatch[1]), passcode, originalUrl };
+      const shortId = safeDecode(shortMatch[1]);
+      if (shortId && shortId !== "." && shortId !== ".." && !/[\/\\?#\s]/.test(shortId)) {
+        return { platform: "teams", meetingId: shortId, passcode, originalUrl };
+      }
     }
     const genericId = parsedUrl.pathname.split("/").filter(Boolean).pop();
     if (genericId) {
-      return { platform: "teams", meetingId: safeDecode(genericId), passcode, originalUrl };
+      const decodedGeneric = safeDecode(genericId);
+      if (
+        decodedGeneric
+        && decodedGeneric !== "."
+        && decodedGeneric !== ".."
+        && !/^(?:v2|l|meet|meetup-join)$/i.test(decodedGeneric)
+        && !/[\/\\?#\s]/.test(decodedGeneric)
+      ) {
+        return { platform: "teams", meetingId: decodedGeneric, passcode, originalUrl };
+      }
     }
   }
 
@@ -128,7 +143,7 @@ export function parseMeetingInput(input: string): ParsedMeetingInput | null {
     return {
       platform: guessPlatform,
       meetingId: numericMatch ? numericMatch[1] : '',
-      passcode: passcodeMatch ? decodeURIComponent(passcodeMatch[1]) : undefined,
+      passcode: passcodeMatch ? safeDecode(passcodeMatch[1]) : undefined,
       originalUrl,
       platformNeeded: true,
     };

@@ -365,7 +365,9 @@ export class TeamsCsrcGmeetPipeline {
               speechStartMs,
             };
             if (coversEndpoint) this.endpoints.delete(sourceKey);
-            this.lastHypotheses.set(sourceKey, hypothesis);
+            // Store immutable real audioEndMs (never synthetic bridged endpoint) so later
+            // requestEndpoint() calls cannot chain-bridge past MAX_CSRC_ENDPOINT_SLACK_MS.
+            this.lastHypotheses.set(sourceKey, { ...hypothesis, endMs: audioEndMs });
             if (text) emitHypothesis(hypothesis);
           }
           this.contestSubmissions.push({
@@ -386,14 +388,23 @@ export class TeamsCsrcGmeetPipeline {
           this.refreshContestsForSource(sourceKey);
           releaseInFlight();
           if (this.endpoints.has(sourceKey)) {
+            const pendingEnd = this.endpoints.get(sourceKey)!;
             if (!this.manager.hasUnsubmittedAudio(sourceKey)) {
               this.endpoints.delete(sourceKey);
+              const latest = this.lastHypotheses.get(sourceKey);
+              if (latest && latest.text && latest.endMs < pendingEnd - 2
+                  && this.canBridgeStoppedCsrc(sourceKey, latest, pendingEnd, false)) {
+                this.emitBridgedEndpoint(latest, pendingEnd);
+              }
             } else {
-              const pendingEnd = this.endpoints.get(sourceKey);
               void this.manager.requestTranscription(sourceKey, true)
                 .then((requested) => {
                   if (!requested && !(this.inFlightSources.get(sourceKey) ?? 0) && this.endpoints.get(sourceKey) === pendingEnd) {
                     this.endpoints.delete(sourceKey);
+                    const latest = this.lastHypotheses.get(sourceKey);
+                    if (latest && latest.text && this.canBridgeStoppedCsrc(sourceKey, latest, pendingEnd, true)) {
+                      this.emitBridgedEndpoint(latest, pendingEnd);
+                    }
                   }
                 })
                 .catch((err) => this.options.onError?.(err));
@@ -548,25 +559,13 @@ export class TeamsCsrcGmeetPipeline {
       best = candidates[0];
     }
     const targetKey = best.key;
-    const targetCsrc = this.sourceToCsrc.get(targetKey);
     if (endMs < this.manager.getBufferStartMs(targetKey) - 200) return;
     const last = this.lastHypotheses.get(targetKey);
-    const canBridgeStoppedCsrc = (hyp: TeamsVoiceHypothesis | undefined): boolean =>
-      hyp !== undefined
-      && targetCsrc !== undefined
-      && hyp.startMs <= endMs
-      && endMs >= hyp.endMs
-      && endMs - hyp.endMs <= MAX_CSRC_ENDPOINT_SLACK_MS
-      && !this.channelizer.isCsrcActive(targetCsrc)
-      && !this.manager.hasUnsubmittedAudio(targetKey)
-      && !(this.inFlightSources.get(targetKey) ?? 0);
-    if (last && last.startMs <= endMs && (last.endMs >= endMs - 2 || canBridgeStoppedCsrc(last))) {
+    if (last && last.startMs <= endMs && (last.endMs >= endMs - 2 || this.canBridgeStoppedCsrc(targetKey, last, endMs, false))) {
       this.endpoints.delete(targetKey);
-      const bridged: TeamsVoiceHypothesis = { ...last, endMs: Math.max(last.endMs, endMs), final: true };
-      this.lastHypotheses.set(targetKey, bridged);
-      if (bridged.text) {
-        try { this.options.onHypothesis?.(bridged); } catch { /* voice observer cannot interrupt transcript */ }
-      }
+      // Do NOT overwrite this.lastHypotheses with the synthetic bridged endMs — keep the
+      // immutable real ASR endMs so repeated requestEndpoint() calls cannot chain-bridge past MAX_CSRC_ENDPOINT_SLACK_MS.
+      this.emitBridgedEndpoint(last, endMs);
       return;
     }
     this.endpoints.set(targetKey, endMs);
@@ -575,14 +574,37 @@ export class TeamsCsrcGmeetPipeline {
         if (!requested && !(this.inFlightSources.get(targetKey) ?? 0) && this.endpoints.get(targetKey) === endMs) {
           this.endpoints.delete(targetKey);
           const latest = this.lastHypotheses.get(targetKey);
-          if (latest && latest.text && canBridgeStoppedCsrc(latest)) {
-            const bridged: TeamsVoiceHypothesis = { ...latest, endMs: Math.max(latest.endMs, endMs), final: true };
-            this.lastHypotheses.set(targetKey, bridged);
-            try { this.options.onHypothesis?.(bridged); } catch { /* voice observer cannot interrupt transcript */ }
+          // requestTranscription(true) returning false means remaining tail audio was rejected
+          // (e.g. [SILENT-SKIP] or below minimum), so allow bridging the stopped CSRC.
+          if (latest && latest.text && this.canBridgeStoppedCsrc(targetKey, latest, endMs, true)) {
+            this.emitBridgedEndpoint(latest, endMs);
           }
         }
       })
       .catch((err) => this.options.onError?.(err));
+  }
+
+  private canBridgeStoppedCsrc(
+    sourceKey: string,
+    hyp: TeamsVoiceHypothesis | undefined,
+    endMs: number,
+    allowUnsubmittedSilence: boolean,
+  ): boolean {
+    const targetCsrc = this.sourceToCsrc.get(sourceKey);
+    return hyp !== undefined
+      && targetCsrc !== undefined
+      && hyp.startMs <= endMs
+      && endMs >= hyp.endMs
+      && endMs - hyp.endMs <= MAX_CSRC_ENDPOINT_SLACK_MS
+      && !this.channelizer.isCsrcActive(targetCsrc)
+      && (allowUnsubmittedSilence || !this.manager.hasUnsubmittedAudio(sourceKey))
+      && !(this.inFlightSources.get(sourceKey) ?? 0);
+  }
+
+  private emitBridgedEndpoint(last: TeamsVoiceHypothesis, endMs: number): void {
+    if (!last.text) return;
+    const bridged: TeamsVoiceHypothesis = { ...last, endMs: Math.max(last.endMs, endMs), final: true };
+    try { this.options.onHypothesis?.(bridged); } catch { /* voice observer cannot interrupt transcript */ }
   }
 
   activeCsrcs(): number[] {

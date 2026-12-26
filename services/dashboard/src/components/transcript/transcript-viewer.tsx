@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import Image from "next/image";
 import { AIChatPanel } from "@/components/ai";
 import { getCookie, setCookie } from "@/lib/cookies";
+import { withBasePath } from "@/lib/base-path";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -540,7 +541,9 @@ export function TranscriptViewer({
     // Prefer link-based flow
     try {
       const response = await fetch(
-        `/api/tina/transcripts/${meeting.platform}/${meeting.platform_specific_id}/share?meeting_id=${encodeURIComponent(meeting.id)}`,
+        withBasePath(
+          `/api/tina/transcripts/${encodeURIComponent(meeting.platform)}/${encodeURIComponent(meeting.platform_specific_id)}/share?meeting_id=${encodeURIComponent(meeting.id)}`,
+        ),
         { method: "POST" }
       );
       if (response.ok) {

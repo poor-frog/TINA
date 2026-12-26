@@ -63,9 +63,37 @@ function pumpSseStream(upstreamBody: ReadableStream<Uint8Array>, abort: AbortCon
   });
 }
 
+const UNSAFE_SEG_CHAR_RE = /[\/\\?#\x00-\x1f\x7f]/;
+const UNSAFE_DOUBLE_ENCODED_RE = /%(?:2e|2f|5c|3f|23)/i;
+
+function isSafeProxyPath(path: string[]): boolean {
+  if (path.length === 0) return false;
+  const isTranscriptSegmentRoute =
+    (path.length === 5 || (path.length === 6 && path[5] === "audio"))
+    && path[0] === "transcripts"
+    && path[1] === "by-id"
+    && /^[1-9]\d*$/.test(path[2])
+    && (path[3] === "segments" || path[3] === "alignment");
+
+  for (let i = 0; i < path.length; i++) {
+    const seg = path[i];
+    if (!seg || seg === "." || seg === ".." || UNSAFE_DOUBLE_ENCODED_RE.test(seg)) return false;
+    if (isTranscriptSegmentRoute && i === 4) {
+      // Allow slash-containing segment_ids on the narrow transcript segment/alignment routes only,
+      // while still rejecting empty/dot sub-segments, backslashes, query/hash, and control chars.
+      if (/[\\?#\x00-\x1f\x7f]/.test(seg)) return false;
+      const parts = seg.split("/");
+      if (parts.some((p) => !p || p === "." || p === "..")) return false;
+      continue;
+    }
+    if (UNSAFE_SEG_CHAR_RE.test(seg)) return false;
+  }
+  return true;
+}
+
 async function forward(req: NextRequest, params: Promise<{ path: string[] }>): Promise<Response> {
   const { path } = await params;
-  if (path.some(seg => !seg || seg === "." || seg === ".." || /[/%\\?#]/.test(seg))) {
+  if (!isSafeProxyPath(path)) {
     return new Response(null, { status: 404 });
   }
   const joined = path.join("/");

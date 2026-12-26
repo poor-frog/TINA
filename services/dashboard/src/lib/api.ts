@@ -83,7 +83,7 @@ export const tinaAPI = {
   },
 
   async getMeeting(id: string): Promise<Meeting> {
-    const response = await fetch(withBasePath(`/api/tina/meetings/${id}`));
+    const response = await fetch(withBasePath(`/api/tina/meetings/${encodeURIComponent(id)}`));
     const raw = await handleResponse<RawMeeting>(response);
     return mapRawMeeting(raw);
   },
@@ -425,7 +425,7 @@ export const tinaAPI = {
   ): Promise<{ status: string; segment_count: number; language: string }> {
     const body: Record<string, string> = {};
     if (language) body.language = language;
-    const response = await fetch(withBasePath(`/api/tina/meetings/${meetingId}/transcribe`), {
+    const response = await fetch(withBasePath(`/api/tina/meetings/${encodeURIComponent(String(meetingId))}/transcribe`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

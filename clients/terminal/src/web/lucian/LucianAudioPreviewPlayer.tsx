@@ -143,8 +143,8 @@ export function LucianAudioPreviewPlayer({
 
   useEffect(() => {
     const el = audioRef.current;
-    setCurrentTime(el && !el.paused ? el.currentTime || 0 : 0);
-    setDuration(el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0);
+    setCurrentTime(0);
+    setDuration(0);
     // Sync from the live audio element rather than blindly forcing `false` so parent
     // auto-play (`audio.current?.play()`) triggered on the same render commit isn't clobbered.
     setPlaying(Boolean(el && !el.paused && !el.ended));
@@ -168,7 +168,7 @@ export function LucianAudioPreviewPlayer({
     return () => {
       if (tickRafRef.current) window.cancelAnimationFrame(tickRafRef.current);
     };
-  }, [playing, audioRef]);
+  }, [playing, src, audioRef]);
 
   const togglePlayback = () => {
     const el = audioRef.current;
@@ -231,6 +231,12 @@ export function LucianAudioPreviewPlayer({
         }}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
+        onEmptied={() => {
+          setCurrentTime(0);
+          setDuration(0);
+          setPlaying(false);
+        }}
+        onError={() => setPlaying(false)}
         onEnded={(e) => {
           setPlaying(false);
           const d = e.currentTarget.duration;

@@ -16,7 +16,7 @@
  */
 
 import { dismissTeamsAvConfirmModal, isTeamsAvConfirmModalVisible } from './modals';
-import { ensureTeamsMicMuted } from './join';
+import { ensureTeamsMicMuted, waitForTeamsPreJoinReadiness } from './join';
 import { resolvePlatform } from '../index';
 import { teamsContinueWithoutMediaSelectors } from './selectors';
 
@@ -106,6 +106,37 @@ function check(name: string, actual: boolean, expected: boolean) {
     } finally {
       (globalThis as any).document = prevDoc;
     }
+  }
+
+  // 7. waitForTeamsPreJoinReadiness must handle "Continue without audio or video" modal
+  //    BEFORE returning ready when "Join now" is also visible behind the modal.
+  {
+    const JOIN_NOW_SEL = 'button:has-text("Join now"), [aria-label*="Join now"]';
+    const visible = new Set<string>([JOIN_NOW_SEL, MODAL_SELECTOR]);
+    const clicks: string[] = [];
+    let warmups = 0;
+    const occludedPage: any = {
+      url: () => 'https://teams.microsoft.com/meet/397421056486982',
+      evaluate: async () => {
+        warmups += 1;
+        return { audioOk: false, detail: 'audio_err=NotAllowedError' };
+      },
+      locator: (sel: string) => ({
+        first: () => ({
+          isVisible: async () => visible.has(sel),
+          click: async () => {
+            clicks.push(sel);
+            if (sel === MODAL_SELECTOR) visible.delete(MODAL_SELECTOR);
+          },
+        }),
+      }),
+      waitForTimeout: async () => {},
+    };
+    const ready = await waitForTeamsPreJoinReadiness(occludedPage, 5000, 'teams.microsoft.com', true);
+    check('occluded pre-join returns ready only after dismissing modal', ready, true);
+    check('occluded pre-join ran audio warm-up before clicking modal', warmups === 1, true);
+    check('occluded pre-join clicked Continue without audio or video modal', clicks.includes(MODAL_SELECTOR), true);
+    check('occluded pre-join modal was removed before returning ready', !visible.has(MODAL_SELECTOR), true);
   }
 
   console.log(`\n=== summary: ${passed} passed, ${failed} failed ===`);

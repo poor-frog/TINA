@@ -159,6 +159,9 @@ _TEAMS_HOST_SUFFIXES = (
     "teams.cloud.microsoft",
 )
 _TEAMS_DEFAULT_HOST = "teams.microsoft.com"
+_TEAMS_DNS_HOSTNAME_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 
 
 def resolve_teams_base_host(teams_base_host: Optional[str]) -> Optional[str]:
@@ -167,9 +170,12 @@ def resolve_teams_base_host(teams_base_host: Optional[str]) -> Optional[str]:
 
     Absent/blank resolves to the world-wide default, so every existing caller keeps today's host.
     """
-    host = (teams_base_host or "").strip().lower().rstrip("/")
-    if not host:
+    raw = (teams_base_host or "").strip().lower()
+    if not raw:
         return _TEAMS_DEFAULT_HOST
+    host = raw.rstrip("/")
+    if not host or len(host) > 253 or not _TEAMS_DNS_HOSTNAME_RE.fullmatch(host):
+        return None
     if any(host == suffix or host.endswith(f".{suffix}") for suffix in _TEAMS_HOST_SUFFIXES):
         return host
     return None

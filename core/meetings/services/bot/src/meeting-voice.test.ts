@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MeetingVoice, encodeBinaryAudioFrame, voiceApi, type AudioFrameMessage, type VoiceApi, type VoiceWorker, type VoiceDiagnostic, type WorkerFactory } from './meeting-voice.js';
 import type { SpeakController } from './capture-bridge.js';
-import { invocation, VoiceTrigger, speechSentences, summaryWaitNotice, SUMMARY_NOTICE, VOICE_NOTICES, VOICE_SERVICE_ERROR, VOICE_PROGRESS_NOTICES, voiceProgressNotice, isFixedVoiceNotice } from './voice-trigger.js';
+import { invocation, VoiceTrigger, speechSentences, summaryWaitNotice, SUMMARY_NOTICE, VOICE_NOTICES, VOICE_SERVICE_ERROR, VOICE_PROGRESS_NOTICES, voiceProgressNotice, isFixedVoiceNotice, isPlaybackEchoText } from './voice-trigger.js';
 import { createBotPipeline, type BotPipeline } from './pipeline.js';
 import type { AudioSnapshot } from './audio-diagnostics.js';
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
@@ -1485,6 +1485,22 @@ test('a pure echo of any fixed notice cannot consume the pending question slot',
   assert.equal(t.feed({...h,startMs:1300,endMs:1500,text:'Ai làm demo?'}),'wake');
   now+=350;assert.equal(t.question(1500),'Ai làm demo?');
  }
+});
+
+test('isPlaybackEchoText catches real ordered echoes without dropping reordered follow-ups or refinements', () => {
+  const spoken = 'Trong sprint này, Lan phụ trách phần backend và Minh phụ trách phần frontend.';
+  // Real echoes (contiguous slice & 1-word ASR typo in a 6-word phrase)
+  assert.equal(isPlaybackEchoText('Minh phụ trách phần frontend', spoken), true);
+  assert.equal(isPlaybackEchoText('Trong sprint này Lan phụ trách phần bắc ken', spoken), true);
+  // Legitimate follow-ups & refinements must NOT be dropped as echo
+  assert.equal(isPlaybackEchoText('Lan phụ trách phần frontend à?', spoken), false);
+  assert.equal(isPlaybackEchoText('Minh phụ trách phần backend à?', spoken), false);
+  assert.equal(
+    isPlaybackEchoText('Ý mình là phần backend trong sprint này', 'Mình đang kiểm tra phần backend trong sprint này cho bạn'),
+    false,
+  );
+  // Repeated single syllable cannot double-count past threshold
+  assert.equal(isPlaybackEchoText('không không không', 'tôi không biết'), false);
 });
 
 

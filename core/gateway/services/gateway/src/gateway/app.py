@@ -376,7 +376,18 @@ def create_app(
             match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", auth, flags=re.IGNORECASE)
             if match:
                 route = _EXTENSION_ROUTES.get(method)
-                if route is None or not route.fullmatch(request.url.path):
+                # Match against full ASGI scope["path"] (not request.url.path, which Starlette
+                # truncates at decoded '?' / '#') and reject delimiters / dot-segments / control bytes.
+                scope_path = request.scope.get("path", "")
+                if (
+                    route is None
+                    or "?" in scope_path
+                    or "#" in scope_path
+                    or "\\" in scope_path
+                    or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in scope_path)
+                    or any(seg in (".", "..") for seg in scope_path.split("/"))
+                    or not route.fullmatch(scope_path)
+                ):
                     return None, _insufficient_scope_response()
                 client_key, extension = match[1], True
         # Fail-closed: a client route with no key is rejected before any downstream call.
@@ -636,7 +647,10 @@ def create_app(
 
     @app.get("/transcripts/by-id/{meeting_id}/alignment/{segment_id:path}/audio")
     async def transcript_alignment_audio(meeting_id: int, segment_id: str, request: Request):
-        return await _forward("GET", _meeting(f"/transcripts/by-id/{meeting_id}/alignment/{quote(segment_id, safe='')}/audio"), request)
+        seg, err = _path_segment(segment_id)
+        if err is not None or seg is None:
+            return err
+        return await _forward("GET", _meeting(f"/transcripts/by-id/{meeting_id}/alignment/{seg}/audio"), request)
 
     @app.get("/transcripts/by-id/{meeting_id}/canonical")
     async def transcript_canonical(meeting_id: int, request: Request):
@@ -680,7 +694,10 @@ def create_app(
 
     @app.patch("/transcripts/by-id/{meeting_id}/speakers/{speaker_id}")
     async def update_speaker_identity(meeting_id: int, speaker_id: str, request: Request):
-        return await _forward("PATCH", _meeting(f"/transcripts/by-id/{meeting_id}/speakers/{quote(speaker_id, safe='')}"), request)
+        seg, err = _path_segment(speaker_id)
+        if err is not None or seg is None:
+            return err
+        return await _forward("PATCH", _meeting(f"/transcripts/by-id/{meeting_id}/speakers/{seg}"), request)
 
     @app.get("/transcripts/by-id/{meeting_id}/diarization")
     async def transcript_diarization(meeting_id: int, request: Request):
@@ -708,11 +725,17 @@ def create_app(
 
     @app.get("/transcripts/by-id/{meeting_id}/segments/{segment_id:path}/audio")
     async def transcript_segment_audio(meeting_id: int, segment_id: str, request: Request):
-        return await _forward("GET", _meeting(f"/transcripts/by-id/{meeting_id}/segments/{quote(segment_id, safe='')}/audio"), request)
+        seg, err = _path_segment(segment_id)
+        if err is not None or seg is None:
+            return err
+        return await _forward("GET", _meeting(f"/transcripts/by-id/{meeting_id}/segments/{seg}/audio"), request)
 
     @app.patch("/transcripts/by-id/{meeting_id}/segments/{segment_id:path}")
     async def correct_transcript(meeting_id: int, segment_id: str, request: Request):
-        return await _forward("PATCH", _meeting(f"/transcripts/by-id/{meeting_id}/segments/{quote(segment_id, safe='')}"), request)
+        seg, err = _path_segment(segment_id)
+        if err is not None or seg is None:
+            return err
+        return await _forward("PATCH", _meeting(f"/transcripts/by-id/{meeting_id}/segments/{seg}"), request)
 
     @app.get("/transcripts/by-id/{meeting_id}")
     async def transcript_by_id(meeting_id: int, request: Request):
@@ -790,27 +813,43 @@ def create_app(
 
     @app.get('/meetings/{meeting_id}/voice-assistant/sources/{request_id}')
     async def voice_assistant_sources(meeting_id: int, request_id: str, request: Request):
-        return await _forward('GET', _meeting(f"/meetings/{meeting_id}/voice-assistant/sources/{quote(request_id, safe='')}"), request)
+        seg, err = _path_segment(request_id)
+        if err is not None or seg is None:
+            return err
+        return await _forward('GET', _meeting(f"/meetings/{meeting_id}/voice-assistant/sources/{seg}"), request)
 
     @app.get('/meetings/{meeting_id}/voice-assistant/audio/{request_id}')
     async def voice_assistant_audio(meeting_id: int, request_id: str, request: Request):
+        seg, err = _path_segment(request_id)
+        if err is not None or seg is None:
+            return err
         # Reply TTS synthesis/replay can exceed the 30s buffered timeout (downstream allows 33s+).
-        return await _forward_stream_verbatim('GET', _meeting(f"/meetings/{meeting_id}/voice-assistant/audio/{quote(request_id, safe='')}"), request)
+        return await _forward_stream_verbatim(
+            'GET', _meeting(f"/meetings/{meeting_id}/voice-assistant/audio/{seg}"), request, read_timeout=120.0
+        )
 
     @app.post('/meetings/{meeting_id}/voice-assistant/navigation/{request_id}')
     async def claim_voice_navigation(meeting_id:int,request_id:str,request:Request):
-        return await _forward('POST',_meeting(f"/meetings/{meeting_id}/voice-assistant/navigation/{quote(request_id,safe='')}"),request)
+        seg, err = _path_segment(request_id)
+        if err is not None or seg is None:
+            return err
+        return await _forward('POST',_meeting(f"/meetings/{meeting_id}/voice-assistant/navigation/{seg}"),request)
 
     @app.get('/meetings/{meeting_id}/voice-assistant/handoff/{request_id}')
     @app.post('/meetings/{meeting_id}/voice-assistant/handoff/{request_id}')
     async def voice_handoff(meeting_id:int,request_id:str,request:Request):
-        return await _forward(request.method,_meeting(f"/meetings/{meeting_id}/voice-assistant/handoff/{quote(request_id,safe='')}"),request)
+        seg, err = _path_segment(request_id)
+        if err is not None or seg is None:
+            return err
+        return await _forward(request.method,_meeting(f"/meetings/{meeting_id}/voice-assistant/handoff/{seg}"),request)
 
     @app.put('/meetings/{meeting_id}/voice-assistant')
     async def voice_assistant_policy(meeting_id: int, request: Request):
-        # Voice policy save may run profile indexing up to 95s; use stream client so gateway 30s
-        # timeout cannot return 504 after meeting-api commits the new revision (preventing 409 loops).
-        return await _forward_stream_verbatim('PUT', _meeting(f'/meetings/{meeting_id}/voice-assistant'), request)
+        # Voice policy save may run profile indexing up to 95s; use stream client with bounded 120s read timeout
+        # so gateway 30s timeout cannot return 504 after meeting-api commits the new revision (preventing 409 loops).
+        return await _forward_stream_verbatim(
+            'PUT', _meeting(f'/meetings/{meeting_id}/voice-assistant'), request, read_timeout=120.0
+        )
 
     @app.get("/meetings")
     async def meetings(request: Request):
@@ -1044,7 +1083,9 @@ def create_app(
     @app.post('/bots/voice/preview')
     async def voice_preview(request: Request):
         # TTS preview synthesis can take up to 35s downstream; avoid 30s buffered gateway cutoff.
-        return await _forward_stream_verbatim('POST', _meeting('/bots/voice/preview'), request)
+        return await _forward_stream_verbatim(
+            'POST', _meeting('/bots/voice/preview'), request, read_timeout=120.0
+        )
 
     @app.put("/user/transcription")
     async def set_user_transcription(request: Request):
@@ -1091,7 +1132,12 @@ def create_app(
     # after a head is in hand does the body iterator take over; the exit stack keeps the downstream
     # stream open for its life and closes it when the client goes away.
     async def _forward_stream_verbatim(
-        method: str, url: str, request: Request, *, api_key: Optional[str] = None
+        method: str,
+        url: str,
+        request: Request,
+        *,
+        api_key: Optional[str] = None,
+        read_timeout: Optional[float] = None,
     ) -> Response:
         headers, error = await _authorize(method, request, api_key=api_key)
         if error is not None:
@@ -1101,9 +1147,17 @@ def create_app(
 
         stack = AsyncExitStack()
         try:
+            open_kwargs: dict[str, Any] = {"headers": headers, "params": params, "content": content}
+            if read_timeout is not None:
+                import inspect
+                if "read_timeout" in inspect.signature(downstream.open_stream).parameters:
+                    open_kwargs["read_timeout"] = read_timeout
             upstream = await stack.enter_async_context(
-                downstream.open_stream(method, url, headers=headers, params=params, content=content)
+                downstream.open_stream(method, url, **open_kwargs)
             )
+        except httpx.InvalidURL:
+            await stack.aclose()
+            return _invalid_path_param_response()
         except httpx.TimeoutException:
             await stack.aclose()
             return Response(content=json.dumps({"detail": "upstream timeout"}),

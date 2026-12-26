@@ -28,7 +28,23 @@ async function proxyRequest(
   const TINA_API_KEY = userToken || process.env.TINA_API_KEY || "";
 
   const { path } = await params;
-  if (path.some((seg) => !seg || seg === "." || seg === ".." || /[/%\\?#]/.test(seg))) {
+  const isTranscriptSegmentRoute =
+    (path.length === 5 || (path.length === 6 && path[5] === "audio"))
+    && path[0] === "transcripts"
+    && path[1] === "by-id"
+    && /^[1-9]\d*$/.test(path[2])
+    && (path[3] === "segments" || path[3] === "alignment");
+  const hasUnsafeSegment =
+    path.length === 0
+    || path.some((seg, idx) => {
+      if (!seg || seg === "." || seg === ".." || /%(?:2e|2f|5c|3f|23)/i.test(seg)) return true;
+      if (isTranscriptSegmentRoute && idx === 4) {
+        if (/[\\?#\x00-\x1f\x7f]/.test(seg)) return true;
+        return seg.split("/").some((p) => !p || p === "." || p === "..");
+      }
+      return /[\/\\?#\x00-\x1f\x7f]/.test(seg);
+    });
+  if (hasUnsafeSegment) {
     return NextResponse.json({ error: "Invalid path" }, { status: 404 });
   }
   const pathString = path.join("/");

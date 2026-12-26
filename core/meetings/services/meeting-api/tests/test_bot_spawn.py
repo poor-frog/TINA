@@ -1268,7 +1268,18 @@ def test_teams_base_host_selects_the_web_client_and_rejects_anything_else(monkey
             f"https://{host}/meet/{TEAMS_SHORT_ID}?p={TEAMS_PASSCODE}"
         )
 
-    for hostile in ("evil.example.com", "teams.microsoft.com.evil.example.com", "127.0.0.1"):
+    for hostile in (
+        "evil.example.com",
+        "teams.microsoft.com.evil.example.com",
+        "127.0.0.1",
+        "127.0.0.1/.teams.cloud.microsoft",
+        "169.254.169.254/.teams.live.com",
+        "evil.example.com?.teams.microsoft.com",
+        "evil.example.com#.teams.microsoft.com",
+        "user@evil.example.com/.teams.microsoft.com",
+        "evil.example.com:8443/.teams.microsoft.com",
+        "/",
+    ):
         repo = InMemoryMeetingRepo()
         r = _client(repo).post("/bots", headers=HEADERS, json={
             "platform": "teams", "native_meeting_id": TEAMS_SHORT_ID, "teams_base_host": hostile,

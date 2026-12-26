@@ -2051,10 +2051,10 @@ export function createSpeakController(
   let micUncertain = false;
   let micTouched = false;
   let micOpen = false;
-  let micPendingOpen = false;
+  let micPendingOpenCount = 0;
   const setMic = async (on: boolean): Promise<boolean> => {
     const generation = speechGeneration;
-    if (on) micPendingOpen = true;
+    if (on) micPendingOpenCount += 1;
     const operation = micQueue.then(async () => {
       try {
         if (on && (micUncertain || generation !== speechGeneration)) return false;
@@ -2063,13 +2063,13 @@ export function createSpeakController(
         const verified = typeof nextState === 'boolean' && nextState === on;
         if (!verified) console.error(`[bot] speak: microphone state could not be changed (${platform})`);
         if (on && verified) micOpen = true;
-        if (!on && verified) {
+        if (!on) {
           micOpen = false;
-          micUncertain = false;
+          micUncertain = !verified;
         }
         return verified;
       } finally {
-        if (on) micPendingOpen = false;
+        if (on) micPendingOpenCount = Math.max(0, micPendingOpenCount - 1);
       }
     });
     // Keep the actual UI queue serialized: a timed-out evaluate can still click later.
@@ -2108,11 +2108,13 @@ export function createSpeakController(
         const buffered = await ready;
         if (generation !== speechGeneration) return 'stopped';
         if (!buffered) {
-          if (micOpen || micPendingOpen) {
-            await setMic(false);
+          let muted = true;
+          if (micOpen || micPendingOpenCount > 0 || micUncertain) {
+            muted = await setMic(false);
           }
           const now = Date.now();
-          return await run({ micUnmuteStartedAtMs: now, micUnmutedAtMs: now }) ?? 'failed';
+          const outcome = await run({ micUnmuteStartedAtMs: now, micUnmutedAtMs: now }) ?? 'failed';
+          return muted ? outcome : 'failed';
         }
       }
       micTouched = true; // Even a failed/timed-out unmute must retain the strict Stop mute check.

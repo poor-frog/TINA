@@ -123,6 +123,9 @@ async def test_concurrent_identical_claim_has_one_publisher_and_terminal_release
     claims = await asyncio.gather(*(store.begin(42, identifier, 'session', 'hello', 'auto') for _ in range(8)))
     assert sum(created for _, created in claims) == 1
     assert await redis.ttl(store.key(42, identifier)) <= 600
+    # P2-11: speech:active TTL aligned with 360s room speech lock.
+    active_ttl = await redis.ttl('speech:active:42')
+    assert 300 < active_ttl <= 360
     await store.report(42, identifier, 'session', 'failed')
     assert not await redis.exists('speech:active:42')
     assert await store.get(42, identifier)

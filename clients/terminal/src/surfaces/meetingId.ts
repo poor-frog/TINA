@@ -164,14 +164,22 @@ export function parseMeetingInput(raw: string, jitsiHosts: readonly string[] = [
       return m ? { platform: "zoom", native_meeting_id: m[0] } : null;
     }
     if (isTeamsHost(host)) {
-      // Classic deep link carries the thread id (…/l/meetup-join/19:meeting_…@thread.v2).
-      const decoded = safeDecodeURIComponent(input);
-      const thread = decoded.match(/19:meeting_[^@%\s/]+@thread\.v2/i);
-      if (thread) return { platform: "teams", native_meeting_id: thread[0] };
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.port) return null;
+      // Classic deep link carries the thread id in pathname (…/l/meetup-join/19:meeting_…@thread.v2).
+      // Decode per path segment so a malformed '%' in query/hash never breaks path decoding and
+      // query/fragment values can never shadow a /meet/<id> path.
+      const pathSegments = url.pathname.split("/").filter(Boolean).map(safeDecodeURIComponent);
+      const thread = pathSegments.find((seg) => /^19:meeting_[^@%\s/]{1,256}@thread\.v2$/i.test(seg));
+      if (thread) return { platform: "teams", native_meeting_id: thread };
       // New short meeting link: teams.microsoft.com/meet/<id>?p=<passcode> — the native id is the path
       // segment; the passcode rides along in `meeting_url` (sent verbatim by the Add-bot call).
       const short = url.pathname.match(/\/meet\/([^/?#]+)/i);
-      if (short) return { platform: "teams", native_meeting_id: safeDecodeURIComponent(short[1]) };
+      if (short) {
+        const shortId = safeDecodeURIComponent(short[1]);
+        if (shortId && shortId !== "." && shortId !== ".." && !/[\/\\?#\s]/.test(shortId)) {
+          return { platform: "teams", native_meeting_id: shortId };
+        }
+      }
       return null;
     }
     if (DISCORD_HOSTS.has(host)) {

@@ -402,6 +402,16 @@ test('Teams microphone control handles #microphone-button, data-tid toggle-mute,
         getAttribute: (name: string) => (name === 'aria-label' ? 'Tắt tiếng micrô của người tham gia khác' : null),
         click() { remoteClicks++; },
       };
+      const remoteNamedVi = {
+        disabled: false,
+        getAttribute: (name: string) => (name === 'aria-label' ? 'Tắt micrô của Alice' : null),
+        click() { remoteClicks++; },
+      };
+      const remoteNamedEn = {
+        disabled: false,
+        getAttribute: (name: string) => (name === 'aria-label' ? 'Turn off microphone for Alice' : null),
+        click() { remoteClicks++; },
+      };
       const localVi = {
         disabled: false,
         getAttribute(name: string) {
@@ -411,7 +421,7 @@ test('Teams microphone control handles #microphone-button, data-tid toggle-mute,
         click() { localClicks++; on = !on; },
       };
       (globalThis as any).document = {
-        querySelectorAll: (sel?: string) => (sel === 'iframe' ? [] : [remoteVi, localVi]),
+        querySelectorAll: (sel?: string) => (sel === 'iframe' ? [] : [remoteVi, remoteNamedVi, remoteNamedEn, localVi]),
       };
       const page = { async evaluate(fn: any, arg: any) { return fn(arg); } };
       const controller = createSpeakController(page as any, { platform: 'google_meet', voiceAgentEnabled: true } as any,
@@ -473,4 +483,154 @@ test('preempting speech whose ready fails still mutes an already-open microphone
   releaseSecondReady(false);
   assert.equal(await p2, 'failed');
   assert.deepEqual(micTransitions, [true, false], 'preempting failure must close the hot mic');
+});
+
+test('overlapping setMic(true) generations keep micPendingOpenCount > 0 so a third failed generation still mutes', async () => {
+  const micTransitions: boolean[] = [];
+  let releaseEval1!: (v: boolean | undefined) => void;
+  let releaseEval2!: (v: boolean | undefined) => void;
+  let evalCount = 0;
+  let physicalMicOn = false;
+  const page = {
+    evaluate(_fn: unknown, arg: { desiredOn: boolean }) {
+      micTransitions.push(arg.desiredOn);
+      evalCount += 1;
+      if (evalCount === 1) {
+        return new Promise<boolean | undefined>(resolve => { releaseEval1 = resolve; });
+      }
+      if (evalCount === 2) {
+        return new Promise<boolean | undefined>(resolve => {
+          releaseEval2 = (v) => { if (v === true) physicalMicOn = true; resolve(v); };
+        });
+      }
+      physicalMicOn = arg.desiredOn;
+      return Promise.resolve(arg.desiredOn);
+    },
+  };
+  let prepareIdx = 0;
+  const controller = createSpeakController(
+    page as never,
+    { platform: 'teams', voiceAgentEnabled: true } as never,
+    () => ({
+      async speak() { return 'completed'; },
+      stop() {},
+      prepare() {
+        const idx = ++prepareIdx;
+        return {
+          ready: Promise.resolve(idx !== 3),
+          cancel() {},
+          async play() { return idx === 3 ? 'failed' : 'completed'; },
+        };
+      },
+    }),
+  );
+
+  const g1 = controller.prepare!('Gen 1');
+  const g2 = controller.prepare!('Gen 2');
+  const g3 = controller.prepare!('Gen 3 fails ready');
+
+  const p1 = g1.play(undefined, false);
+  await new Promise(resolve => setImmediate(resolve));
+  const p2 = g2.play(undefined, false);
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Gen 1 unmute fails so micOpen stays false, while Gen 2 unmute starts running in micQueue.
+  releaseEval1(undefined);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(evalCount, 2, 'Gen 2 setMic(true) is now actively evaluating');
+
+  // Gen 3 preempts with ready=false while Gen 2 is mid-unmute; it must queue setMic(false) behind Gen 2.
+  const p3 = g3.play(undefined, false);
+  await new Promise(resolve => setImmediate(resolve));
+  releaseEval2(true);
+
+  assert.equal(await p1, 'stopped');
+  assert.equal(await p2, 'stopped');
+  assert.equal(await p3, 'failed');
+  assert.deepEqual(micTransitions, [true, true, false]);
+  assert.equal(physicalMicOn, false, 'physical microphone must not stay hot after Gen 2 + Gen 3 race');
+});
+
+test('unverified setMic(false) marks micUncertain so next turn never skips unmute and recovers after mute verifies', async () => {
+  const micTransitions: Array<{ desiredOn: boolean; result: boolean | undefined }> = [];
+  let failNextMute = true;
+  let played = 0;
+  const page = {
+    async evaluate(_fn: unknown, arg: { desiredOn: boolean }) {
+      if (!arg.desiredOn && failNextMute) {
+        failNextMute = false;
+        micTransitions.push({ desiredOn: false, result: undefined });
+        return undefined;
+      }
+      micTransitions.push({ desiredOn: arg.desiredOn, result: arg.desiredOn });
+      return arg.desiredOn;
+    },
+  };
+  const controller = createSpeakController(
+    page as never,
+    { platform: 'teams', voiceAgentEnabled: true } as never,
+    () => ({
+      async speak() { played += 1; return 'completed'; },
+      stop() {},
+    }),
+  );
+
+  // Turn 1: unmutes, speaks, then mute verification fails -> returns 'failed' and marks micUncertain=true.
+  assert.equal(await controller.speak('Lượt 1'), 'failed');
+  assert.equal(played, 1);
+
+  // Turn 2: must NOT skip unmuting; fails closed while micUncertain=true, then retries mute in finally (clearing micUncertain).
+  assert.equal(await controller.speak('Lượt 2'), 'failed');
+  assert.equal(played, 1, 'must not play audio into an unverified microphone');
+
+  // Turn 3: mic is verified muted again -> unmutes, speaks, and mutes cleanly.
+  assert.equal(await controller.speak('Lượt 3'), 'completed');
+  assert.equal(played, 2);
+  assert.deepEqual(
+    micTransitions.map(t => [t.desiredOn, t.result]),
+    [
+      [true, true],
+      [false, undefined],
+      [false, false],
+      [true, true],
+      [false, false],
+    ],
+  );
+});
+
+test('Teams hidden 0x0 #microphone-button falls through to visible [data-tid="toggle-mute"] instead of clicking hidden pre-join remnant', async () => {
+  const previous = (globalThis as any).document;
+  try {
+    let on = false, visibleClicks = 0, hiddenClicks = 0, spoken = 0;
+    const hiddenPrejoin = {
+      disabled: false,
+      getBoundingClientRect: () => ({ width: 0, height: 0 }),
+      getAttribute: (name: string) => (name === 'aria-label' ? 'Unmute mic' : null),
+      click() { hiddenClicks++; },
+    };
+    const visibleToolbarBtn = {
+      disabled: false,
+      getBoundingClientRect: () => ({ width: 40, height: 40 }),
+      getAttribute: (name: string) => (name === 'aria-label' ? (on ? 'Mute mic' : 'Unmute mic') : null),
+      click() { visibleClicks++; on = !on; },
+    };
+    (globalThis as any).document = {
+      querySelectorAll: (sel?: string) => {
+        if (sel === '#microphone-button') return [hiddenPrejoin];
+        if (sel === '[data-tid="toggle-mute"]') return [visibleToolbarBtn];
+        return [];
+      },
+    };
+    const page = { async evaluate(fn: any, arg: any) { return fn(arg); } };
+    const controller = createSpeakController(page as any, { platform: 'teams', voiceAgentEnabled: true } as any,
+      () => ({ async speak() { assert(on); spoken++; return 'completed'; }, stop() {} }));
+    assert.equal(await controller.speak('Xin chào Teams'), 'completed');
+    assert.equal(spoken, 1);
+    assert.equal(visibleClicks, 2);
+    assert.equal(hiddenClicks, 0);
+    assert.equal(on, false);
+  } finally {
+    (globalThis as any).document = previous;
+  }
 });

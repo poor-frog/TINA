@@ -377,6 +377,15 @@
    ]
   },
   {
+   "key": "KWS_MAX_SAMPLE_JUMP_SAMPLES",
+   "class": "defaulted",
+   "default": "(unset — bot default 512)",
+   "description": "KWS shadow sample jump tolerance in samples (0-3200); forwarded to spawned bots",
+   "targets": [
+    "compose"
+   ]
+  },
+  {
    "key": "AGENT_IMAGE",
    "class": "capability",
    "capability": "agent_spawn",

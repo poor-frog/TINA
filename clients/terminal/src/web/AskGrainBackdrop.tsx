@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { Component, useEffect, useLayoutEffect, useState, type ComponentType, type ReactNode } from "react";
 import type { GrainGradientProps } from "@paper-design/shaders-react";
 import styles from "./AskGrainBackdrop.module.css";
 
@@ -86,19 +86,24 @@ class ShaderErrorBoundary extends Component<{ fallback: ReactNode; children: Rea
   }
 }
 
+const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
 export function AskGrainBackdrop({ mode, active = false }: AskGrainBackdropProps) {
   const [ShaderComponent, setShaderComponent] = useState<ComponentType<GrainGradientProps> | null>(null);
-  const [isLight, setIsLight] = useState<boolean>(readIsLightTheme);
-  const [isTet, setIsTet] = useState<boolean>(readIsTetTheme);
-  const [reducedMotion, setReducedMotion] = useState<boolean>(readReducedMotion);
-  const [pageVisible, setPageVisible] = useState<boolean>(
-    () => typeof document === "undefined" || document.visibilityState !== "hidden",
-  );
+  // Start with SSR-matching defaults and reconcile synchronously on client mount to prevent React 19 hydration mismatches.
+  const [isLight, setIsLight] = useState<boolean>(false);
+  const [isTet, setIsTet] = useState<boolean>(false);
+  const [reducedMotion, setReducedMotion] = useState<boolean>(false);
+  const [pageVisible, setPageVisible] = useState<boolean>(true);
 
-  // Sync with html[data-theme] and html[data-ui-theme] mutations.
-  useEffect(() => {
+  // Sync with html[data-theme] and html[data-ui-theme] mutations before paint.
+  useIsoLayoutEffect(() => {
     setIsLight(readIsLightTheme());
     setIsTet(readIsTetTheme());
+    setReducedMotion(readReducedMotion());
+    if (typeof document !== "undefined") {
+      setPageVisible(document.visibilityState !== "hidden");
+    }
     if (typeof MutationObserver === "undefined") return;
     const obs = new MutationObserver(() => {
       setIsLight(readIsLightTheme());

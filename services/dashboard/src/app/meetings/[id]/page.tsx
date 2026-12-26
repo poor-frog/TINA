@@ -2246,11 +2246,14 @@ function TtsSpeakCard({ platform, nativeId }: { platform: string; nativeId: stri
     if (speakTimeoutRef.current) clearTimeout(speakTimeoutRef.current);
     speakTimeoutRef.current = setTimeout(() => setIsSpeaking(false), estimatedMs);
     try {
-      const response = await fetch(`/api/tina/bots/${platform}/${nativeId}/speak`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: text.trim(), voice: "auto" }),
-      });
+      const response = await fetch(
+        withBasePath(`/api/tina/bots/${encodeURIComponent(platform)}/${encodeURIComponent(nativeId)}/speak`),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: text.trim(), voice: "auto" }),
+        },
+      );
       if (!response.ok) {
         const data = await response.json().catch(() => null);
         throw new Error(data?.detail || data?.error || `HTTP ${response.status}`);
@@ -2265,7 +2268,10 @@ function TtsSpeakCard({ platform, nativeId }: { platform: string; nativeId: stri
 
   async function handleStop() {
     try {
-      const response = await fetch(`/api/tina/bots/${platform}/${nativeId}/speak`, { method: "DELETE" });
+      const response = await fetch(
+        withBasePath(`/api/tina/bots/${encodeURIComponent(platform)}/${encodeURIComponent(nativeId)}/speak`),
+        { method: "DELETE" },
+      );
       if (!response.ok) {
         const data = await response.json().catch(() => null);
         throw new Error(data?.detail || data?.error || `HTTP ${response.status}`);

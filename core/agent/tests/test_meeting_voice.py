@@ -1238,3 +1238,42 @@ def test_teams_platform_supports_voice_ready_agent_and_answer_while_zoom_remains
     row['platform'] = 'zoom'
     assert client.get('/api/internal/meeting-voice/1/ready', headers=HEADERS).status_code == 422
     assert client.post(URL, headers=HEADERS, json={'question': 'What is the approved budget?', 'revision': 1}).status_code == 409
+
+
+def test_primary_provider_cooldown_falls_back_to_bedrock_instead_of_429(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    import control_plane.meeting_voice_completion as mvc
+
+    seen_scopes = []
+
+    class FakeGate:
+        @contextmanager
+        def slot(self, scope, priority, timeout=3.0):
+            seen_scopes.append(scope)
+            # Primary external provider is cooling down / busy; Bedrock fallback is idle.
+            yield "bedrock" in scope
+
+        def note_rate_limit(self, scope, seconds):
+            pass
+
+    called_envs = []
+
+    def fake_exec(payload, env, timeout):
+        called_envs.append(env.get("TINA_LLM_PROVIDER"))
+        return SimpleNamespace(returncode=0, stdout='{"text":"Bedrock fallback ok"}', stderr="")
+
+    monkeypatch.setenv("TINA_LLM_PROVIDER", "bedrock-converse")
+    monkeypatch.setattr(mvc, "default_provider_gate", lambda: FakeGate())
+    monkeypatch.setattr(mvc, "_exec_worker", fake_exec)
+    monkeypatch.setattr(mvc, "_build_default_worker_env", lambda _redis_url: {"TINA_LLM_PROVIDER": "bedrock-converse"})
+
+    out = mvc.complete(
+        {"request_id": "req-1", "voice_turn": True, "mode": "voice", "question": "Budget?"},
+        {"mode": "voice"},
+        "redis://localhost:6379/0",
+        model_env={"TINA_LLM_PROVIDER": "google-gemini", "GEMINI_API_KEY": "test-key"},
+    )
+    assert "Bedrock fallback ok" in out
+    assert len(seen_scopes) == 2 and "google-gemini" in seen_scopes[0] and "bedrock" in seen_scopes[1]
+    assert called_envs == ["bedrock-converse"]

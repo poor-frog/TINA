@@ -1433,3 +1433,81 @@ async def test_teams_supports_voice_assistant_and_audio_bridge_policy(monkeypatc
             assert res.json()['policy']['noise_suppression'] is True
     finally:
         await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_config_mid_turn_lock_grace_and_tts_boot_id_warmup_invalidation(monkeypatch):
+    monkeypatch.setenv('ADMIN_TOKEN', 'test-admin-secret')
+    monkeypatch.setenv('INTERNAL_API_SECRET', 'test-internal-secret-32-chars-minimum!')
+    monkeypatch.setenv('AGENT_API_URL', 'http://agent.test')
+    monkeypatch.setenv('TTS_SERVICE_URL', 'http://tts.test')
+    monkeypatch.setenv('TTS_API_TOKEN', 't' * 32)
+    monkeypatch.setenv('TINA_VOICE_WARM_TTL_SECONDS', 'invalid-number')
+
+    redis = FakeRedis(decode_responses=True)
+    await redis.set('meeting:voice:1:current:speech-profile', 'signed.profile.token')
+    tts_state = {'ready': True, 'boot_id': 'boot-a', 'warm_calls': 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == 'agent.test':
+            return httpx.Response(200, json={'documents': []})
+        if req.url.path == '/ready':
+            if not tts_state['ready']:
+                return httpx.Response(503)
+            return httpx.Response(200, json={'status': 'ok', 'boot_id': tts_state['boot_id']})
+        if req.url.path == '/v1/voices/warm':
+            tts_state['warm_calls'] += 1
+            if not tts_state['ready']:
+                return httpx.Response(503)
+            return httpx.Response(200, json={'ready': True})
+        return httpx.Response(404)
+
+    fake_repo = Repo()
+    fake_repo.row['platform'] = 'teams'
+
+    app = FastAPI()
+    app.include_router(build_voice_router(
+        fake_repo,
+        redis,
+        redis,
+        client_factory=lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw),
+    ))
+    auth = {'Authorization': f'Bearer {voice_token("test-admin-secret", 1, "current")}'}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as c:
+            # 1. Transient TTS outage while THIS session holds lock stays ready=True (P2-6)
+            #    and does NOT poison the ready cache with ready=False.
+            await redis.set('meeting:voice:1:lock', 'current:req-1', ex=360)
+            tts_state['ready'] = False
+            r1 = await c.get('/bots/voice/1/current/config', headers=auth)
+            assert r1.status_code == 200
+            assert r1.json()['ready'] is True
+            assert r1.json()['unavailable_reason'] is None
+            assert await redis.get('meeting:voice:1:current:ready:1') is None
+            assert tts_state['warm_calls'] == 0
+
+            # 2. A prefix-matching different session ('current2') does NOT inherit 'current' lock grace.
+            await redis.set('meeting:voice:1:lock', 'current2:req-2', ex=360)
+            r2 = await c.get('/bots/voice/1/current/config', headers=auth)
+            assert r2.status_code == 200
+            assert r2.json()['ready'] is False
+            assert r2.json()['unavailable_reason'] == 'tts_unavailable'
+
+            # 3. Once TTS recovers with boot-a, warmup runs once and is cached across polls.
+            await redis.delete('meeting:voice:1:lock', 'meeting:voice:1:current:ready:1')
+            tts_state['ready'] = True
+            r3 = await c.get('/bots/voice/1/current/config', headers=auth)
+            assert r3.status_code == 200 and r3.json()['ready'] is True
+            assert tts_state['warm_calls'] == 1
+            r3b = await c.get('/bots/voice/1/current/config', headers=auth)
+            assert r3b.status_code == 200 and r3b.json()['ready'] is True
+            assert tts_state['warm_calls'] == 1
+
+            # 4. When TTS restarts with a new boot_id (boot-b), the old warmup cache is bypassed (P2-7).
+            await redis.delete('meeting:voice:1:current:ready:1')
+            tts_state['boot_id'] = 'boot-b'
+            r4 = await c.get('/bots/voice/1/current/config', headers=auth)
+            assert r4.status_code == 200 and r4.json()['ready'] is True
+            assert tts_state['warm_calls'] == 2
+    finally:
+        await redis.aclose()

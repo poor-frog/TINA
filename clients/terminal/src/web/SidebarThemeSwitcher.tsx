@@ -33,7 +33,9 @@ export function SidebarThemeSwitcher({
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const width = Math.max(244, Math.min(268, rect.width + 24));
-    const left = collapsed ? rect.right + 10 : Math.max(10, rect.left);
+    const rawLeft = collapsed ? rect.right + 10 : Math.max(10, rect.left);
+    const maxLeft = Math.max(10, window.innerWidth - width - 10);
+    const left = Math.max(10, Math.min(rawLeft, maxLeft));
     const bottom = Math.max(12, window.innerHeight - (collapsed ? rect.bottom : rect.top - 8));
     setPos({ bottom, left, width });
   }, [collapsed]);
@@ -45,6 +47,14 @@ export function SidebarThemeSwitcher({
 
   useEffect(() => {
     if (!open) return;
+    computePos();
+    const focusTimer = window.requestAnimationFrame(() => {
+      const menu = menuRef.current;
+      if (!menu) return;
+      const active = menu.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]');
+      const first = menu.querySelector<HTMLElement>('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]');
+      (active ?? first)?.focus();
+    });
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (target && (menuRef.current?.contains(target) || triggerRef.current?.contains(target))) return;
@@ -55,22 +65,51 @@ export function SidebarThemeSwitcher({
         e.preventDefault();
         setOpen(false);
         triggerRef.current?.focus();
+        return;
+      }
+      if (e.key === "Tab") {
+        setOpen(false);
+        return;
+      }
+      const menu = menuRef.current;
+      if (!menu) return;
+      const items = Array.from(
+        menu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]'),
+      ).filter((el) => !el.hasAttribute("disabled"));
+      if (items.length === 0) return;
+      const currentIdx = items.indexOf(document.activeElement as HTMLElement);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        items[(currentIdx + 1 + items.length) % items.length]?.focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        items[(currentIdx - 1 + items.length) % items.length]?.focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        items[0]?.focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        items[items.length - 1]?.focus();
       }
     };
-    const onResize = () => computePos();
+    const onReposition = () => computePos();
     window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("resize", onResize);
+    window.addEventListener("resize", onReposition);
+    window.addEventListener("scroll", onReposition, true);
     return () => {
+      window.cancelAnimationFrame(focusTimer);
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("resize", onResize);
+      window.removeEventListener("resize", onReposition);
+      window.removeEventListener("scroll", onReposition, true);
     };
   }, [open, computePos]);
 
   const pickTheme = (id: UiThemeId) => {
     setUiTheme(id);
     setOpen(false);
+    triggerRef.current?.focus();
     onAfterSelect?.();
   };
 
@@ -160,14 +199,14 @@ export function SidebarThemeSwitcher({
             </div>
 
             {isTet && (
-              <div className="tina-theme-popover-effects">
+              <div className="tina-theme-popover-effects" role="presentation">
                 <span className="tina-theme-popover-effects-label">
                   <Sparkles size={13} aria-hidden="true" />
                   <span>Hoa rơi &amp; lồng đèn</span>
                 </span>
                 <button
                   type="button"
-                  role="switch"
+                  role="menuitemcheckbox"
                   aria-checked={effectsEnabled}
                   aria-label="Bật tắt hiệu ứng hoa rơi và lồng đèn Tết"
                   className="tina-themes-switch tina-themes-switch--sm"

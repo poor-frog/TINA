@@ -83,10 +83,38 @@ export async function ensureTeamsMicMuted(
 ): Promise<"already-muted" | "muted" | "not-found" | "unverified"> {
   try {
     const outcome = await page.evaluate(async () => {
-      const doc = (globalThis as any).document;
-      if (!doc || (typeof doc.querySelectorAll !== "function" && typeof doc.querySelector !== "function")) {
+      const rootDoc = (globalThis as any).document;
+      if (!rootDoc || (typeof rootDoc.querySelectorAll !== "function" && typeof rootDoc.querySelector !== "function")) {
         return "not-found" as const;
       }
+      const collectDocs = (): any[] => {
+        const docs: any[] = [rootDoc];
+        try {
+          const frames = Array.from(rootDoc.querySelectorAll?.("iframe") ?? []);
+          for (const frame of frames as any[]) {
+            try {
+              if (frame?.contentDocument && !docs.includes(frame.contentDocument)) {
+                docs.push(frame.contentDocument);
+              }
+            } catch {
+              // Cross-origin iframes throw SecurityError; skip cleanly.
+            }
+          }
+        } catch { /* minimal mock document */ }
+        return docs;
+      };
+      const wakeToolbar = (): void => {
+        try {
+          const MouseEventCtor = (globalThis as any).MouseEvent;
+          if (typeof MouseEventCtor !== "function") return;
+          for (const d of collectDocs()) {
+            const target = d?.body ?? d?.documentElement;
+            if (typeof target?.dispatchEvent === "function") {
+              target.dispatchEvent(new MouseEventCtor("mousemove", { bubbles: true, clientX: 320, clientY: 320 }));
+            }
+          }
+        } catch { /* best-effort toolbar wake */ }
+      };
       const isHidden = (el: any): boolean => {
         if (!el) return true;
         if (el.hidden === true || el.getAttribute?.("aria-hidden") === "true") return true;
@@ -128,9 +156,22 @@ export async function ensureTeamsMicMuted(
         if ((role === "switch" || role === "checkbox") && (checked === "true" || checked === "false")) {
           if (/microphone|\bmic\b|micrô/.test(label)) return checked === "true";
         }
+        const isNativeCheckbox = (el.tagName ?? "").toLowerCase() === "input"
+          && ((el.type ?? el.getAttribute?.("type") ?? "").toLowerCase() === "checkbox");
+        if (isNativeCheckbox && typeof el.checked === "boolean") {
+          const tid = (el.getAttribute?.("data-tid") ?? "").toLowerCase();
+          if (/microphone|\bmic\b|micrô/.test(label) || tid.includes("mic")) return el.checked;
+        }
         return undefined;
       };
-      const findMicControl = (): any => {
+      const queryMatches = (d: any, sel: string): any[] => {
+        const list = Array.from(d?.querySelectorAll?.(sel) ?? []);
+        if (list.length > 0) return list;
+        const single = d?.querySelector?.(sel);
+        return single ? [single] : [];
+      };
+      const findMicControl = (allowHidden = false): any => {
+        const docs = collectDocs();
         const directSelectors = [
           "#microphone-button",
           '[data-tid="toggle-mute"]',
@@ -141,30 +182,55 @@ export async function ensureTeamsMicMuted(
           '[role="switch"][aria-label*="mic" i]',
           '[role="checkbox"][aria-label*="microphone" i]',
           '[role="checkbox"][aria-label*="mic" i]',
+          'input[type="checkbox"][data-tid*="mic" i]',
+          'input[type="checkbox"][aria-label*="mic" i]',
         ];
+        let firstHiddenDirect: any;
         for (const sel of directSelectors) {
-          const matches = Array.from(doc.querySelectorAll?.(sel) ?? []);
+          const matches: any[] = [];
+          for (const d of docs) matches.push(...queryMatches(d, sel));
           const visible = matches.find((el: any) => !isHidden(el) && readOnState(el) !== undefined);
           if (visible) return visible;
-          const anyMatch = matches.find((el: any) => readOnState(el) !== undefined);
-          if (anyMatch) return anyMatch;
+          if (!firstHiddenDirect) {
+            firstHiddenDirect = matches.find((el: any) => readOnState(el) !== undefined);
+          }
         }
-        const fallback = Array.from(doc.querySelectorAll?.('[role="button"],button,[role="switch"],[role="checkbox"]') ?? [])
-          .filter((el: any) => {
-            if (isHidden(el)) return false;
+        const fallback: any[] = [];
+        const seen = new Set<any>();
+        for (const d of docs) {
+          for (const el of queryMatches(d, '[role="button"],button,[role="switch"],[role="checkbox"],input[type="checkbox"]')) {
+            if (seen.has(el)) continue;
+            seen.add(el);
             const labels = [el.getAttribute?.("aria-label") ?? "", el.getAttribute?.("title") ?? ""]
               .map((s: string) => s.trim())
               .filter(Boolean);
-            if (!labels.length) return false;
+            const tid = (el.getAttribute?.("data-tid") ?? "").toLowerCase();
             const combined = labels.join(" ");
-            if (!/microphone|\bmic\b|micrô|mute|unmute|tắt tiếng|bật tiếng|bỏ tắt tiếng/i.test(combined)) return false;
-            if (labels.some(isRemoteMuteLabel)) return false;
-            return readOnState(el) !== undefined;
-          });
-        return fallback.find((el: any) => el.closest?.('[role="toolbar"],[data-tid*="calling-toolbar"],[id*="toolbar"]'))
+            if (!labels.length && !tid.includes("mic")) continue;
+            if (labels.length && !/microphone|\bmic\b|micrô|mute|unmute|tắt tiếng|bật tiếng|bỏ tắt tiếng/i.test(combined) && !tid.includes("mic")) {
+              continue;
+            }
+            if (labels.some(isRemoteMuteLabel)) continue;
+            if (readOnState(el) !== undefined) fallback.push(el);
+          }
+        }
+        const visibleFallback = fallback.filter((el) => !isHidden(el));
+        if (visibleFallback.length) {
+          return visibleFallback.find((el: any) => el.closest?.('[role="toolbar"],[data-tid*="calling-toolbar"],[id*="toolbar"]'))
+            ?? visibleFallback[0];
+        }
+        if (!allowHidden) return undefined;
+        return firstHiddenDirect
+          ?? fallback.find((el: any) => el.closest?.('[role="toolbar"],[data-tid*="calling-toolbar"],[id*="toolbar"]'))
           ?? fallback[0];
       };
-      const control = findMicControl();
+      let control = findMicControl(false);
+      for (let attempt = 0; !control && attempt < 10; attempt++) {
+        if (attempt === 0 || attempt === 4) wakeToolbar();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        control = findMicControl(false);
+      }
+      if (!control) control = findMicControl(true);
       if (!control) return "not-found" as const;
       const state = readOnState(control);
       if (state === false) return "already-muted" as const;
@@ -174,7 +240,7 @@ export async function ensureTeamsMicMuted(
       control.click();
       for (let attempt = 0; attempt < 20; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 50));
-        if (readOnState(findMicControl()) === false) return "muted" as const;
+        if (readOnState(findMicControl(false) ?? findMicControl(true)) === false) return "muted" as const;
       }
       return "unverified" as const;
     });
@@ -205,7 +271,7 @@ export async function ensureTeamsMicMuted(
  * be slow. Timing out ON one of those hosts stays advisory: a genuinely slow Teams pre-join is a
  * thing, and the later steps still get their chance at it.
  */
-async function waitForTeamsPreJoinReadiness(
+export async function waitForTeamsPreJoinReadiness(
   page: Page,
   timeoutMs: number,
   requestedHost: string | null,
@@ -233,6 +299,44 @@ async function waitForTeamsPreJoinReadiness(
       await warmUpTeamsMediaDevices(page);
       await page.waitForTimeout(500);
       continue;
+    }
+
+    // v0.10.5 — "Continue without audio or video" confirmation modal.
+    // MUST run BEFORE the joinNowVisible check: Teams renders this modal OVER the pre-join
+    // screen while "Join now" remains in the DOM behind it, and Playwright's .isVisible()
+    // ignores modal z-index occlusion. Returning ready while occluded stalls Steps 3-6 for 30s.
+    const continueWithoutMediaSelector = teamsContinueWithoutMediaSelectors.join(", ");
+    const continueWithoutMediaVisible = await page
+      .locator(continueWithoutMediaSelector)
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (continueWithoutMediaVisible) {
+      if (!mediaWarmupAttempted) {
+        mediaWarmupAttempted = true;
+        log('ℹ️ "Continue without audio or video" modal detected; trying audio-first warm-up before dismissing...');
+        const audioOk = await warmUpTeamsMediaDevices(page);
+        if (audioOk) {
+          await page.waitForTimeout(500);
+          continue;
+        }
+      }
+      if (continueWithoutMediaClickAttempts < 3) {
+        continueWithoutMediaClickAttempts += 1;
+        log(
+          `${voiceAgentEnabled ? "⚠️" : "ℹ️"} "Continue without audio or video" modal still blocking pre-join` +
+          `${voiceAgentEnabled ? " (voice enabled — bot mic may be unavailable)" : ""}, clicking through ` +
+          `(attempt ${continueWithoutMediaClickAttempts})...`,
+        );
+        try {
+          await page.locator(continueWithoutMediaSelector).first().click({ timeout: 5000 });
+          log('✅ Dismissed "Continue without audio or video" modal');
+        } catch (err: any) {
+          log(`ℹ️ Could not click "Continue without audio or video": ${err?.message || err}`);
+        }
+        await page.waitForTimeout(500);
+        continue;
+      }
     }
 
     const joinNowVisible = await page.locator('button:has-text("Join now"), [aria-label*="Join now"]').first().isVisible().catch(() => false);
@@ -267,45 +371,6 @@ async function waitForTeamsPreJoinReadiness(
       } catch {}
       await page.waitForTimeout(500);
       continue;
-    }
-
-    // v0.10.5 — "Continue without audio or video" confirmation modal.
-    // Teams renders this BEFORE the prejoin name input when Chromium's
-    // media-permission state is "denied". Attempt audio warm-up once first so
-    // we don't strip microphone permissions prematurely; only dismiss the modal
-    // if it remains blocking the prejoin screen.
-    const continueWithoutMediaSelector = teamsContinueWithoutMediaSelectors.join(", ");
-    const continueWithoutMediaVisible = await page
-      .locator(continueWithoutMediaSelector)
-      .first()
-      .isVisible()
-      .catch(() => false);
-    if (continueWithoutMediaVisible) {
-      if (!mediaWarmupAttempted) {
-        mediaWarmupAttempted = true;
-        log('ℹ️ "Continue without audio or video" modal detected; trying audio-first warm-up before dismissing...');
-        const audioOk = await warmUpTeamsMediaDevices(page);
-        if (audioOk) {
-          await page.waitForTimeout(500);
-          continue;
-        }
-      }
-      if (continueWithoutMediaClickAttempts < 3) {
-        continueWithoutMediaClickAttempts += 1;
-        log(
-          `${voiceAgentEnabled ? "⚠️" : "ℹ️"} "Continue without audio or video" modal still blocking pre-join` +
-          `${voiceAgentEnabled ? " (voice enabled — bot mic may be unavailable)" : ""}, clicking through ` +
-          `(attempt ${continueWithoutMediaClickAttempts})...`,
-        );
-        try {
-          await page.locator(continueWithoutMediaSelector).first().click({ timeout: 5000 });
-          log('✅ Dismissed "Continue without audio or video" modal');
-        } catch (err: any) {
-          log(`ℹ️ Could not click "Continue without audio or video": ${err?.message || err}`);
-        }
-        await page.waitForTimeout(500);
-        continue;
-      }
     }
 
     await page.waitForTimeout(300);

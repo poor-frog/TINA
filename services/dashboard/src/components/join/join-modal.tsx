@@ -108,7 +108,7 @@ export function JoinModal() {
     // platformNeeded: user-supplied platform is canonical; parser couldn't auto-detect
     // (white-label / enterprise URL like Linux Foundation Zoom). Use the picked
     // platform in the request.
-    const effectivePlatform = parsedInput.platform || platform;
+    const effectivePlatform = parsedInput.platformNeeded ? platform : parsedInput.platform || platform;
     if (parsedInput.platformNeeded && !effectivePlatform) {
       toast.error("Platform required", {
         description: "This URL doesn't match a known meeting platform. Please select Google Meet, Zoom, or Teams.",

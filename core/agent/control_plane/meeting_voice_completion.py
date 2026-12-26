@@ -686,16 +686,28 @@ def complete(payload: dict, source: dict, redis_url: str, *, chatgpt_plan=False,
             raise HTTPException(504, "Voice retrieval timed out")
         provider_gate = default_provider_gate()
         provider_scope = provider_scope_from_env(env)
+        result = None
+        primary_fallback_reason: str | None = None
         with provider_gate.slot(provider_scope, PRIORITY_VOICE, timeout=min(remaining, 3.0)) as acquired:
             if not acquired:
-                raise HTTPException(429, "Voice LLM provider is busy or cooling down")
-            result = _exec_worker(run_payload, env, timeout=max(0.5, deadline - time.time()))
-        if fallback_eligible and (result.returncode or not result.stdout):
-            reason = fallback_reason_from_stderr(result.stderr)
+                if deadline <= time.time():
+                    raise HTTPException(504, "Voice retrieval timed out")
+                if fallback_eligible:
+                    primary_fallback_reason = "provider_busy_or_cooldown"
+                else:
+                    raise HTTPException(429, "Voice LLM provider is busy or cooling down")
+            else:
+                worker_remaining = deadline - time.time()
+                if worker_remaining <= 0:
+                    raise HTTPException(504, "Voice retrieval timed out")
+                result = _exec_worker(run_payload, env, timeout=max(0.5, worker_remaining))
+        if fallback_eligible and (primary_fallback_reason is not None or result is None or result.returncode or not result.stdout):
+            reason = primary_fallback_reason if primary_fallback_reason is not None else fallback_reason_from_stderr(result.stderr)
             if reason == "rate_limit":
                 provider_gate.note_rate_limit(provider_scope, 3.0)
             if reason is not None:
-                _log_worker_timings(result.stderr)
+                if result is not None:
+                    _log_worker_timings(result.stderr)
                 fallback_remaining = deadline - time.time()
                 if fallback_remaining > 1.0:
                     log.warning(
@@ -707,10 +719,18 @@ def complete(payload: dict, source: dict, redis_url: str, *, chatgpt_plan=False,
                         fallback_scope, PRIORITY_VOICE, timeout=min(fallback_remaining, 3.0)
                     ) as fallback_acquired:
                         if not fallback_acquired:
+                            if deadline <= time.time():
+                                raise HTTPException(504, "Voice retrieval timed out")
                             raise HTTPException(429, "Voice LLM fallback provider is busy or cooling down")
+                        fb_worker_remaining = deadline - time.time()
+                        if fb_worker_remaining <= 0:
+                            raise HTTPException(504, "Voice retrieval timed out")
                         result = _exec_worker(
-                            payload, dict(base_env), timeout=max(0.5, deadline - time.time())
+                            payload, dict(base_env), timeout=max(0.5, fb_worker_remaining)
                         )
+                elif primary_fallback_reason is not None:
+                    raise HTTPException(504, "Voice retrieval timed out")
+        assert result is not None
     except subprocess.TimeoutExpired as exc:
         _log_worker_timings(exc.stderr)
         raise HTTPException(504, "Voice completion timed out") from exc

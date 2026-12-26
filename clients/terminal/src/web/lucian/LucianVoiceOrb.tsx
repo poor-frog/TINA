@@ -327,11 +327,12 @@ function renderOrbCanvasFrame(params: {
   t: number;
   light: boolean;
   uiTheme?: string | null;
+  palette?: OrbPalette;
   reduced: boolean;
   audioLevel?: number;
 }) {
-  const { ctx, size, dpr, dots, projected, cur, rotY, rotX, ringSpin, t, light, uiTheme = null, reduced, audioLevel } = params;
-  const pal = resolveOrbPalette(light, uiTheme);
+  const { ctx, size, dpr, dots, projected, cur, rotY, rotX, ringSpin, t, light, uiTheme = null, palette, reduced, audioLevel } = params;
+  const pal = palette ?? resolveOrbPalette(light, uiTheme);
   const isCompactOrb = size <= 64;
   const baseRadius = size * (isCompactOrb ? 0.37 : 0.36);
   const baseDotRadius = baseDotRadiusForSize(size);
@@ -557,6 +558,8 @@ export function LucianVoiceOrb({
     let raf = 0;
     let inView = true;
 
+    let palette = resolveOrbPalette(lightRef.current, uiThemeRef.current);
+
     const paintStatic = () => {
       const staticCur: OrbStateTarget = { ...ORB_TARGETS[stateRef.current] };
       renderOrbCanvasFrame({
@@ -572,6 +575,7 @@ export function LucianVoiceOrb({
         t: 0.9,
         light: lightRef.current,
         uiTheme: uiThemeRef.current,
+        palette,
         reduced: true,
         audioLevel: audioRef.current,
       });
@@ -584,6 +588,7 @@ export function LucianVoiceOrb({
           ? new MutationObserver(() => {
               lightRef.current = isLightDocument();
               uiThemeRef.current = activeUiTheme();
+              palette = resolveOrbPalette(lightRef.current, uiThemeRef.current);
               paintStatic();
             })
           : null;
@@ -636,6 +641,7 @@ export function LucianVoiceOrb({
         t,
         light: lightRef.current,
         uiTheme: uiThemeRef.current,
+        palette,
         reduced: false,
         audioLevel: audioRef.current,
       });
@@ -659,6 +665,7 @@ export function LucianVoiceOrb({
         ? new MutationObserver(() => {
             lightRef.current = isLightDocument();
             uiThemeRef.current = activeUiTheme();
+            palette = resolveOrbPalette(lightRef.current, uiThemeRef.current);
           })
         : null;
     themeObs?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-ui-theme"] });

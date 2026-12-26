@@ -56,9 +56,14 @@ export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boole
     if (platform === 'google_meet') {
       // Meet also renders remote-participant mute controls; only self-microphone actions are authoritative.
       if (/everyone|all participants|participant|another|remotely|người tham gia|người khác|tất cả|mọi người/.test(label)) return undefined;
-      const selfMeetLabel =
-        /^(?:turn (?:on|off)|unmute|mute|enable|disable|toggle)(?: (?:the|my))? microphone\b/.test(label.trim())
-        || /^(?:bật|tắt|mở|bỏ tắt tiếng|tắt tiếng|bật tiếng)(?: tiếng)?\s+(?:micrô|micro|mic)(?=$|[\s.,:;!?()—–-])/.test(label.trim());
+      if (rawLabels.some(isRemoteMuteLabel)) return undefined;
+      const selfMeetLabel = rawLabels.some((raw) => {
+        const normalized = raw.replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+        return (
+          /^(?:turn (?:on|off)|unmute|mute|enable|disable|toggle)(?: (?:the|my))? microphone(?:\s+(?:on|off))?$/.test(normalized)
+          || /^(?:bật|tắt|mở|bỏ tắt tiếng|tắt tiếng|bật tiếng)(?: tiếng)?\s+(?:micrô|micro|mic)(?:\s+(?:của tôi|của bạn))?$/.test(normalized)
+        );
+      });
       if (!selfMeetLabel) return undefined;
       const muted = button.getAttribute?.('data-is-muted');
       if (muted === 'true' || muted === 'false') return muted === 'false';
@@ -78,18 +83,26 @@ export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boole
       if ((role === 'switch' || role === 'checkbox') && (checked === 'true' || checked === 'false') && /microphone|\bmic\b|micrô/.test(label)) {
         return checked === 'true';
       }
+      const isNativeCheckbox = (button.tagName ?? '').toLowerCase() === 'input'
+        && ((button.type ?? button.getAttribute?.('type') ?? '').toLowerCase() === 'checkbox');
+      if (isNativeCheckbox && typeof button.checked === 'boolean'
+          && (/microphone|\bmic\b|micrô/.test(label) || (button.getAttribute?.('data-tid') ?? '').toLowerCase().includes('mic'))) {
+        return button.checked;
+      }
     }
     return undefined;
   };
-  const findButton = (): any => {
+  const findButton = (allowHidden = false): any => {
     const docs = collectDocs();
     if (platform === 'teams') {
-      for (const selector of [
+      const directSelectors = [
         '#microphone-button',
         '[data-tid="toggle-mute"]',
         '[data-tid="microphone-button"]',
         'button[id*="microphone-button"]',
-      ]) {
+      ];
+      let firstHiddenDirect: any;
+      for (const selector of directSelectors) {
         const directMatches: any[] = [];
         for (const d of docs) {
           const matched = Array.from(d?.querySelectorAll?.(selector) ?? []);
@@ -101,15 +114,16 @@ export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boole
         }
         const visible = directMatches.find((direct) => !isHidden(direct) && readState(direct) !== undefined);
         if (visible) return visible;
-        const anyDirect = directMatches.find((direct) => readState(direct) !== undefined);
-        if (anyDirect) return anyDirect;
+        if (!firstHiddenDirect) {
+          firstHiddenDirect = directMatches.find((direct) => readState(direct) !== undefined);
+        }
       }
       const fallback: any[] = [];
       const seenFallback = new Set<any>();
       for (const d of docs) {
         const candidates = [
           ...Array.from(d?.querySelectorAll?.('[role="button"],button') ?? []),
-          ...Array.from(d?.querySelectorAll?.('[role="switch"],[role="checkbox"]') ?? []),
+          ...Array.from(d?.querySelectorAll?.('[role="switch"],[role="checkbox"],input[type="checkbox"]') ?? []),
         ];
         for (const candidate of candidates as any[]) {
           if (seenFallback.has(candidate)) continue;
@@ -126,14 +140,19 @@ export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boole
         }
       }
       const visibleFallback = fallback.filter((el) => !isHidden(el));
-      const pool = visibleFallback.length ? visibleFallback : fallback;
-      return pool.find((el: any) => el.closest?.('[role="toolbar"],[data-tid*="calling-toolbar"],[id*="toolbar"]'))
-        ?? pool[0];
+      if (visibleFallback.length) {
+        return visibleFallback.find((el: any) => el.closest?.('[role="toolbar"],[data-tid*="calling-toolbar"],[id*="toolbar"]'))
+          ?? visibleFallback[0];
+      }
+      if (!allowHidden) return undefined;
+      return firstHiddenDirect
+        ?? fallback.find((el: any) => el.closest?.('[role="toolbar"],[data-tid*="calling-toolbar"],[id*="toolbar"]'))
+        ?? fallback[0];
     }
     if (platform === 'zoom') {
       for (const d of docs) {
         const btn = d?.querySelector?.('.join-audio-container__btn');
-        if (btn) return btn;
+        if (btn && (allowHidden || !isHidden(btn))) return btn;
       }
       return undefined;
     }
@@ -146,14 +165,17 @@ export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boole
         }
       }
     }
-    return meetCandidates.find((el) => !isHidden(el)) ?? meetCandidates[0];
+    const visibleMeet = meetCandidates.find((el) => !isHidden(el));
+    if (visibleMeet) return visibleMeet;
+    return allowHidden ? meetCandidates[0] : undefined;
   };
   // Chromium's system-mute notification can lag after PulseAudio recovers; wake auto-hidden toolbars if needed.
-  let button = findButton();
+  let button = findButton(false);
   for (let attempt = 0; !button && attempt < 20; attempt++) {
     if (attempt === 0 || attempt === 5 || attempt === 10) wakeToolbar();
-    await new Promise(resolve => setTimeout(resolve, 50)); button = findButton();
+    await new Promise(resolve => setTimeout(resolve, 50)); button = findButton(false);
   }
+  if (!button) button = findButton(true);
   if (!button) return undefined;
   const currentOn = readState(button);
   if (currentOn === desiredOn) return currentOn;
@@ -161,7 +183,7 @@ export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boole
   button.click();
   // The meeting UI can refuse or delay a click; never synthesize against an assumed state.
   for (let attempt = 0; attempt < 20; attempt++) {
-    const actual = readState(findButton());
+    const actual = readState(findButton(false) ?? findButton(true));
     if (actual === desiredOn) return actual;
     await new Promise(resolve => setTimeout(resolve, 50));
   }

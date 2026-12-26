@@ -129,5 +129,29 @@ class HttpStreamTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_producer_thread_start_failure_releases_synthesis_lock(self):
+        orig_start = threading.Thread.start
+        failed_once = {'done': False}
+
+        def flaky_start(thread_self, *args, **kwargs):
+            if not failed_once['done'] and getattr(getattr(thread_self, '_target', None), '__name__', None) == '_produce':
+                failed_once['done'] = True
+                raise RuntimeError("can't start new thread")
+            return orig_start(thread_self, *args, **kwargs)
+
+        self.engine.stream = lambda _text: iter_with_close([b'\x03\x00' * 100])
+        threading.Thread.start = flaky_start
+        try:
+            status, _, _ = test_server.ServerTests.call(self, {'input': 'fail start'})
+        finally:
+            threading.Thread.start = orig_start
+
+        self.assertTrue(failed_once['done'])
+        self.assertEqual(status, 503)
+        self.assertFalse(self.server.busy.locked(), 'synthesis lock must release when producer.start() fails')
+        status2, _, audio2 = test_server.ServerTests.call(self, {'input': 'recover'})
+        self.assertEqual(status2, 200)
+        self.assertEqual(audio2, b'\x03\x00' * 100)
+
 
 if __name__=='__main__':unittest.main()

@@ -44,6 +44,9 @@ const fixedNotices = new Set<string>([
 export function isFixedVoiceNotice(text?: string): boolean { return text !== undefined && fixedNotices.has(text); }
 const echoKey = (text: string) => text.normalize('NFKC').toLocaleLowerCase('vi').replace(/[^\p{L}]/gu, '');
 const noticeEchoes = new Set([...fixedNotices].map(echoKey));
+export function isNoticeEchoText(text: string): boolean {
+  return noticeEchoes.has(echoKey(text));
+}
 export function foldEchoTokens(text: string): string[] {
   return text
     .normalize('NFKC')
@@ -56,9 +59,25 @@ export function foldEchoTokens(text: string): string[] {
     .split(' ')
     .filter(Boolean);
 }
-/** True when `candidate` is an exact or high-overlap (>=3 tokens, >=75% diacritic-folded overlap)
- *  echo of `spoken`. Short 1-2 word barge-in commands never match via substring/overlap so users
- *  can always interrupt even when playback mentions stop words. */
+function lcsLength(a: string[], b: string[]): number {
+  const n = a.length, m = b.length;
+  const prev = new Uint16Array(m + 1);
+  const curr = new Uint16Array(m + 1);
+  for (let i = 1; i <= n; i++) {
+    curr[0] = 0;
+    const ai = a[i - 1];
+    for (let j = 1; j <= m; j++) {
+      curr[j] = ai === b[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], curr[j - 1]);
+    }
+    prev.set(curr);
+  }
+  return prev[m];
+}
+/** True when `candidate` is an exact or high-overlap ordered local echo of `spoken`.
+ *  Short 1-2 word barge-in commands never match via substring/overlap so users can always
+ *  interrupt even when playback mentions stop words. Requiring a bounded local window +
+ *  ordered LCS (>=75%) + ordered bigram overlap (>=60%) prevents reordered follow-ups,
+ *  topic-reusing refinements, and repeated syllables from being falsely dropped. */
 export function isPlaybackEchoText(candidate: string, spoken: string): boolean {
   const cTokens = foldEchoTokens(candidate);
   const sTokens = foldEchoTokens(spoken);
@@ -68,10 +87,34 @@ export function isPlaybackEchoText(candidate: string, spoken: string): boolean {
   if (cJoined === sJoined) return true;
   if (cTokens.length < 3) return false;
   if (sJoined.includes(cJoined)) return true;
-  const sSet = new Set(sTokens);
-  let shared = 0;
-  for (const token of cTokens) if (sSet.has(token)) shared++;
-  return shared / cTokens.length >= 0.75;
+
+  const L = cTokens.length;
+  const maxWin = Math.min(sTokens.length, L + Math.floor(L * 0.25) + 1);
+  const cBigrams = new Map<string, number>();
+  for (let i = 0; i < L - 1; i++) {
+    const bg = `${cTokens[i]}\0${cTokens[i + 1]}`;
+    cBigrams.set(bg, (cBigrams.get(bg) ?? 0) + 1);
+  }
+  const minLcs = Math.ceil(L * 0.75);
+  const minBigrams = Math.ceil((L - 1) * 0.6);
+
+  const lastStart = Math.max(0, sTokens.length - maxWin);
+  for (let start = 0; start <= lastStart; start++) {
+    const slice = sTokens.slice(start, start + maxWin);
+    const sBigrams = new Map<string, number>();
+    for (let i = 0; i < slice.length - 1; i++) {
+      const bg = `${slice[i]}\0${slice[i + 1]}`;
+      sBigrams.set(bg, (sBigrams.get(bg) ?? 0) + 1);
+    }
+    let bigramHits = 0;
+    for (const [bg, count] of cBigrams) {
+      const avail = sBigrams.get(bg) ?? 0;
+      if (avail > 0) bigramHits += Math.min(count, avail);
+    }
+    if (bigramHits < minBigrams) continue;
+    if (lcsLength(cTokens, slice) >= minLcs) return true;
+  }
+  return false;
 }
 export function summaryWaitNotice(question: string): string | undefined {
   // Notice only; the source-authorized server still decides whether this is a whole-meeting recap.
@@ -130,7 +173,7 @@ export class VoiceTrigger {
   private candidate?: Candidate;
   private acoustic?: AcousticWake & {started: number};
   private after = 0;
-  private continuation?: {channel: number; participant?: string | null; expires: number; after: number; speechStarted?: number; recentPlayback?: string[]};
+  private continuation?: {channel: number; participant?: string | null; expires: number; after: number; speechStarted?: number; recentPlayback?: string[]; echoWindowMs?: number};
   heard?: VoiceHypothesis;
   reason: 'waiting' | 'invalid_asr' | 'stale_asr' | 'name_not_matched' | 'name_unconfirmed' | 'ambiguous_window' | 'other_channel' = 'waiting';
   constructor(private now: () => number = Date.now, private variants: string[] = [], private acousticOnly = false) {}
@@ -143,9 +186,23 @@ export class VoiceTrigger {
     this.reset(after); this.acoustic = {...value, startMs: after, started: this.now()};
     return true;
   }
-  continueAfter(after: number, caller: {channel: number; participant?: string | null}, expires = this.now() + 10000, recentPlayback?: string[]) {
-    const echoes = recentPlayback?.map(s => s.trim()).filter(Boolean).slice(-6);
-    this.reset(after); this.continuation = {...caller, expires, after, ...(echoes?.length ? { recentPlayback: echoes } : {})};
+  continueAfter(
+    after: number,
+    caller: {channel: number; participant?: string | null},
+    expires = this.now() + 10000,
+    recentPlayback?: string[],
+    speechStarted?: number,
+    echoWindowMs = 5000,
+  ) {
+    const echoes = recentPlayback?.map(s => s.trim()).filter(Boolean).slice(-2);
+    this.reset(after);
+    this.continuation = {
+      ...caller,
+      expires,
+      after,
+      ...(speechStarted !== undefined ? { speechStarted } : {}),
+      ...(echoes?.length ? { recentPlayback: echoes, echoWindowMs } : {}),
+    };
   }
   get answeringContinuation() { return this.candidate?.direct === true && !this.candidate.acoustic; }
   get hasContinuation() { return this.continuation !== undefined
@@ -215,9 +272,11 @@ export class VoiceTrigger {
         this.reason = 'name_not_matched'; return 'ignore';
       }
       const direct = acoustic || invocation(text, this.variants) === null;
+      const withinPlaybackEchoWindow = this.continuation !== undefined
+        && this.now() - this.continuation.after <= (this.continuation.echoWindowMs ?? 5000);
       if (direct && this.continuation && (
         noticeEchoes.has(echoKey(text))
-        || this.continuation.recentPlayback?.some(spoken => isPlaybackEchoText(text, spoken))
+        || (withinPlaybackEchoWindow && this.continuation.recentPlayback?.some(spoken => isPlaybackEchoText(text, spoken)))
       )) return 'ignore';
       if (direct && !acoustic && (!this.continuation || !this.hasContinuation
           || value.channel !== this.continuation.channel

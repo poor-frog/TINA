@@ -653,6 +653,9 @@ def test_extension_bearer_does_not_cross_route_or_credential_boundaries():
     assert "authorization" not in sent and "x-api-key" not in sent
     assert client.get("/agent/workspace/files", headers=headers).status_code == 403
     assert client.delete("/meetings/42", headers=headers).status_code == 403
+    # P1-11: %3F / %23 in path must not truncate request.url.path to bypass _EXTENSION_ROUTES.
+    assert client.get("/meetings/1%3F/foo/participants", headers=headers).status_code == 403
+    assert client.delete("/bots/teams/19%3Ameeting_abc%3F/speak", headers=headers).status_code == 403
     assert client.delete("/bots/teams/19%3Ameeting_abc%3D%3D%40thread.v2/speak", headers=headers).status_code == 200
     assert upstream.last["url"].endswith("/bots/teams/19%3Ameeting_abc%3D%3D%40thread.v2/speak")
     assert client.get(path, headers={"X-API-Key": token}).status_code == 401
@@ -664,10 +667,20 @@ def test_teams_native_id_and_dot_segments_are_encoded_on_bot_and_meeting_routes(
     # Dot-dot path segment cannot traverse upstream; Teams special chars are re-encoded cleanly.
     r = client.delete("/bots/teams/%2E%2E/speak", headers=AUTH)
     assert r.status_code == 200
-    assert downstream.last["url"] == "http://meeting-api/bots/teams/%2E%2E/speak"
+    assert httpx.URL(downstream.last["url"]).raw_path == b"/bots/teams/%2E%2E/speak"
     r2 = client.post("/bots/teams/19%3Ameeting_abc%3D%3D%40thread.v2/speak", headers=AUTH, json={"text": "hi"})
     assert r2.status_code == 200
-    assert downstream.last["url"] == "http://meeting-api/bots/teams/19%3Ameeting_abc%3D%3D%40thread.v2/speak"
+    assert httpx.URL(downstream.last["url"]).raw_path == b"/bots/teams/19%3Ameeting_abc%3D%3D%40thread.v2/speak"
+    # P1-10: voice-assistant audio/sources & segment routes must also prevent %2E%2E normalization.
+    r3 = client.get("/meetings/1/voice-assistant/audio/%2E%2E", headers=AUTH)
+    assert r3.status_code == 200
+    assert httpx.URL(downstream.last["url"]).raw_path == b"/meetings/1/voice-assistant/audio/%2E%2E"
+    r4 = client.get("/meetings/1/voice-assistant/sources/%2E%2E", headers=AUTH)
+    assert r4.status_code == 200
+    assert httpx.URL(downstream.last["url"]).raw_path == b"/meetings/1/voice-assistant/sources/%2E%2E"
+    r5 = client.get("/transcripts/by-id/1/segments/%2E%2E/audio", headers=AUTH)
+    assert r5.status_code == 200
+    assert httpx.URL(downstream.last["url"]).raw_path == b"/transcripts/by-id/1/segments/%2E%2E/audio"
 
 
 def test_long_voice_routes_relay_audio_cache_header_via_stream_leg():

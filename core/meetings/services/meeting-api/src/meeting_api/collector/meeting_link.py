@@ -33,7 +33,9 @@ _ZOOM_ID = re.compile(r"\d{9,11}")
 # is retried at the next one — quadratic in the input length on a string an attacker chooses
 # (CodeQL py/polynomial-redos). A Teams thread id is a fixed-shape base64ish blob well under
 # 256 characters, so the cap costs nothing and makes the scan linear-bounded.
-_TEAMS_THREAD = re.compile(r"19:meeting_[^@%\s/]{1,256}@thread\.v2", re.IGNORECASE)
+# Strict character class & length bound aligned with bot_spawn/router.py `_TEAMS_THREAD_ID_RE`
+# (and linear-bounded against CodeQL py/polynomial-redos).
+_TEAMS_THREAD = re.compile(r"19:meeting_[A-Za-z0-9+_-]{1,220}={0,2}@thread\.v2", re.IGNORECASE)
 _TEAMS_SHORT = re.compile(r"/meet/([^/?#]+)", re.IGNORECASE)
 # A Jitsi room is the URL path's single segment; permissive by design (jitsi accepts nearly any
 # room string) but excludes separators/whitespace so a mangled URL never yields a bogus room.
@@ -174,8 +176,8 @@ def parse_meeting_url(raw: str, *, generic_hosts: bool = True) -> Optional[tuple
             m = _ZOOM_ID.search(parsed.path) or _ZOOM_ID.search(parsed.query)
             return ("zoom", m.group(0)) if m else None
         if any(_host_is(host, suffix) for suffix in _TEAMS_HOST_SUFFIXES):
-            # Classic deep link carries the thread id (…/l/meetup-join/19:meeting_…@thread.v2).
-            thread = _TEAMS_THREAD.search(unquote(value))
+            # Classic deep link carries the thread id in the URL path (never query/fragment).
+            thread = _TEAMS_THREAD.search(unquote(parsed.path))
             if thread:
                 return ("teams", thread.group(0))
             # New short meeting link: teams.microsoft.com/meet/<id>?p=<passcode>.

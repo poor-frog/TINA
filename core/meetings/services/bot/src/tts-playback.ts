@@ -59,14 +59,19 @@ export interface TtsPlaybackOptions {
 }
 
 export function createTtsPlayback(log: (m: string) => void = () => {}, options: TtsPlaybackOptions = {}): TtsPlayback {
-  const configured=options.prebufferMs??Number(process.env.TINA_TTS_PREBUFFER_MS??150);
-  const prebuffer=24000*2*(Number.isFinite(configured)&&configured>=80&&configured<=1000?configured:150)/1000;
+  const parseBoundedEnvMs = (raw: string | undefined, min: number, max: number, fallback: number): number => {
+    if (raw === undefined || raw.trim() === '') return fallback;
+    const val = Number(raw);
+    return Number.isFinite(val) && val >= min && val <= max ? val : fallback;
+  };
+  const configured = options.prebufferMs ?? parseBoundedEnvMs(process.env.TINA_TTS_PREBUFFER_MS, 80, 1000, 150);
+  const prebuffer = 24000 * 2 * (Number.isFinite(configured) && configured >= 80 && configured <= 1000 ? configured : 150) / 1000;
   const defaultLeadMs = options.spawnProcess ? 0 : 160;
   const defaultTailMs = options.spawnProcess ? 0 : 240;
-  const configuredLead = options.leadSilenceMs ?? (process.env.TINA_TTS_LEAD_SILENCE_MS !== undefined ? Number(process.env.TINA_TTS_LEAD_SILENCE_MS) : defaultLeadMs);
+  const configuredLead = options.leadSilenceMs ?? parseBoundedEnvMs(process.env.TINA_TTS_LEAD_SILENCE_MS, 0, 500, defaultLeadMs);
   const leadSilenceMs = Number.isFinite(configuredLead) && configuredLead >= 0 && configuredLead <= 500 ? configuredLead : defaultLeadMs;
   const leadSilenceBytes = Math.round(24000 * leadSilenceMs / 1000) * 2;
-  const configuredTail = options.tailSilenceMs ?? (process.env.TINA_TTS_TAIL_SILENCE_MS !== undefined ? Number(process.env.TINA_TTS_TAIL_SILENCE_MS) : defaultTailMs);
+  const configuredTail = options.tailSilenceMs ?? parseBoundedEnvMs(process.env.TINA_TTS_TAIL_SILENCE_MS, 0, 1000, defaultTailMs);
   const tailSilenceMs = Number.isFinite(configuredTail) && configuredTail >= 0 && configuredTail <= 1000 ? configuredTail : defaultTailMs;
   const tailSilenceBytes = Math.round(24000 * tailSilenceMs / 1000) * 2;
   const highWaterMark = Math.max(24000, Math.ceil(prebuffer) + 4800);
@@ -172,7 +177,8 @@ export function createTtsPlayback(log: (m: string) => void = () => {}, options: 
         const initialPayload = chunks.length === 1 ? first : Buffer.concat(chunks);
         const endPlayerInput = () => {
           if (settled || !player.stdin || player.stdin.writableEnded) return;
-          const keep = typeof keepSinkOpen === 'function' ? keepSinkOpen() : keepSinkOpen;
+          // Match finish() handles.size check: this handle is still in `handles`, so a lookahead exists iff size > 1.
+          const keep = (typeof keepSinkOpen === 'function' ? keepSinkOpen() : keepSinkOpen) && handles.size > 1;
           if (!keep && tailSilenceBytes > 0) player.stdin.end(Buffer.alloc(tailSilenceBytes));
           else player.stdin.end();
         };

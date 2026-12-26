@@ -202,7 +202,7 @@
       "class": "defaulted",
       "default": "3600",
       "description": "Redis TTL in seconds for the meeting TTS warmup readiness cache key (bounded to 15-86400s in lifecycle/voice.py)",
-      "targets": []
+      "targets": ["compose"]
     },
     {
       "key": "DIARIZATION_SERVICE_URL",

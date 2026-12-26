@@ -130,6 +130,7 @@ export function VoiceSettings({
         audio.current.currentTime=0;
         void audio.current.play().catch(()=>{if(alive.current)setNotice('Press Play to hear the preview.');});
       }else{
+        audio.current?.pause();
         setAudioUrl(cachedUrl);
       }
       return;

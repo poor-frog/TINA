@@ -778,13 +778,15 @@
   color: #991b1b;
 }
 
-:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .toolTitleRun {
-  background: linear-gradient(100deg, #6c5750 0 36%, #b91c1c 50%, #6c5750 64% 100%);
-  background-size: 260% 100%;
-  background-position: 100% 0;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :global(html[data-ui-theme="tet-2027"][data-theme="light"]) .toolTitleRun {
+    background: linear-gradient(100deg, #6c5750 0 36%, #b91c1c 50%, #6c5750 64% 100%);
+    background-size: 260% 100%;
+    background-position: 100% 0;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
 }
 
 :global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .toolChipRun {
@@ -841,6 +843,12 @@
 }
 
 @media (forced-colors: active) {
+  .summaryShimmer .summaryHeadline,
+  .toolTitleRun {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+  }
+
   .ioDrawer {
     border: 1px solid CanvasText;
   }

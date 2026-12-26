@@ -40,11 +40,17 @@ async function proxyRequest(
   }
 
   const { path } = await params;
-  const pathString = path.join("/");
+  if (
+    path.length === 0
+    || path.some((seg) => !seg || seg === "." || seg === ".." || /[\/\\?#\x00-\x1f\x7f]/.test(seg) || /%(?:2e|2f|5c|3f|23)/i.test(seg))
+  ) {
+    return NextResponse.json({ error: "Invalid path" }, { status: 404 });
+  }
+  const encodedPathString = path.map(encodeURIComponent).join("/");
 
   // Build URL with query params
   const searchParams = request.nextUrl.searchParams.toString();
-  const url = `${TINA_ADMIN_API_URL}/admin/${pathString}${searchParams ? `?${searchParams}` : ""}`;
+  const url = `${TINA_ADMIN_API_URL}/admin/${encodedPathString}${searchParams ? `?${searchParams}` : ""}`;
 
   const headers: HeadersInit = {
     "Content-Type": "application/json",

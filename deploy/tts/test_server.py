@@ -479,5 +479,50 @@ class AssetTests(unittest.TestCase):
                     engine.verify_assets(root)
 
 
+class DrainingCapTests(unittest.TestCase):
+    def test_draining_cap_preserves_health_and_ready_under_slow_streams(self):
+        big_pcm = b"\x01\x00" * 1_500_000  # 3 MB (> macOS/Linux loopback TCP buffers)
+        engine = TestEngine(lambda _: big_pcm)
+        server = SpeechServer(("127.0.0.1", 0), engine, TOKEN, max_connections=4, max_draining=2, request_timeout=5)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        conns = []
+        try:
+            payload = b'{"input":"slow drain"}'
+            req_bytes = (
+                f"POST /v1/audio/speech HTTP/1.1\r\nHost: localhost\r\nX-API-Key: {TOKEN}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n\r\n"
+            ).encode() + payload
+            # Occupy both draining slots with unread slow clients.
+            for _ in range(2):
+                c = socket.create_connection(server.server_address, timeout=2)
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                c.sendall(req_bytes)
+                conns.append(c)
+            time.sleep(0.25)
+            # A 3rd speech stream is rejected cleanly with 503 instead of exhausting max_connections.
+            req = urllib.request.Request(
+                url + "/v1/audio/speech",
+                data=payload,
+                headers={"Content-Type": "application/json", "X-API-Key": TOKEN},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(req, timeout=2)
+            self.assertEqual(ctx.exception.code, 503)
+            # Meanwhile /health and /ready remain immediately available.
+            with opener.open(url + "/health", timeout=2) as r:
+                self.assertEqual(r.status, 200)
+            ready_req = urllib.request.Request(url + "/ready", headers={"X-API-Key": TOKEN})
+            with opener.open(ready_req, timeout=2) as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            for c in conns:
+                c.close()
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

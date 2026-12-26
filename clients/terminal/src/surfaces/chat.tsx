@@ -424,7 +424,10 @@ function AttachmentChips({ attachments, onRemove }: { attachments: ComposerAttac
   );
 }
 
-function referenceContext(text: string): string {
+function referenceContext(
+  text: string,
+  meetings: ReadonlyArray<{ id: string; native_id?: string; platform?: string }> = [],
+): string {
   const refs = referenceTokens(text);
   if (refs.length === 0) return "";
   const lines = [
@@ -440,20 +443,33 @@ function referenceContext(text: string): string {
         "  instruction: Read this workspace-relative path before relying on it.",
       );
     } else {
-      const notesPath = `kg/entities/meeting/${ref.value}.md`;
-      const inferredPlatform = /^19:meeting_[^@%\s/]+@thread\.v2$/i.test(ref.value)
-        ? "teams"
-        : parseMeetingInput(ref.value)?.platform ?? null;
-      const transcriptPath = /^\d+$/.test(ref.value) && !inferredPlatform
-        ? `/api/transcripts/by-id/${encodeURIComponent(ref.value)}`
-        : inferredPlatform
-          ? `/api/transcripts/${encodeURIComponent(platformApiSlug(inferredPlatform))}/${encodeURIComponent(ref.value)}`
-          : null;
+      const matched = meetings.find((m) => m.id === ref.value || m.native_id === ref.value);
+      const parsed = matched ? null : parseMeetingInput(ref.value);
+      const isTeamsThread = /^19:meeting_[^@%\s/]{1,256}@thread\.v2$/i.test(ref.value);
+      const isTeamsShortNumeric = /^\d{12,15}$/.test(ref.value);
+      const isRowId = /^[1-9]\d{0,9}$/.test(ref.value) && Number(ref.value) <= 2_147_483_647;
+
+      const resolvedPlatform = matched?.platform
+        ? matched.platform
+        : isTeamsThread || isTeamsShortNumeric
+          ? "teams"
+          : parsed?.platform ?? null;
+      const resolvedNativeId = matched?.native_id
+        ? matched.native_id
+        : parsed?.native_meeting_id ?? ref.value;
+      const notesPath = `kg/entities/meeting/${resolvedNativeId}.md`;
+      const transcriptPath = matched
+        ? `/api/transcripts/by-id/${encodeURIComponent(matched.id)}`
+        : resolvedPlatform
+          ? `/api/transcripts/${encodeURIComponent(platformApiSlug(resolvedPlatform))}/${encodeURIComponent(resolvedNativeId)}`
+          : isRowId
+            ? `/api/transcripts/by-id/${encodeURIComponent(ref.value)}`
+            : null;
       lines.push(
         `- token: ${ref.raw}`,
         "  kind: meeting",
-        `  native_id: ${ref.value}`,
-        ...(inferredPlatform ? [`  platform: ${platformApiSlug(inferredPlatform)}`] : []),
+        `  native_id: ${resolvedNativeId}`,
+        ...(resolvedPlatform ? [`  platform: ${platformApiSlug(resolvedPlatform)}`] : []),
         `  notes_workspace_path: ${notesPath}`,
         ...(transcriptPath ? [`  transcript_api_path: ${transcriptPath}`] : []),
         "  instruction: Use notes_workspace_path first; fetch or identify the transcript only when needed. Keep the visible chat compact: refer to the token instead of pasting the transcript.",
@@ -463,8 +479,12 @@ function referenceContext(text: string): string {
   return lines.join("\n");
 }
 
-function promptWithReferences(prompt: string, userText: string): string {
-  const context = referenceContext(userText);
+function promptWithReferences(
+  prompt: string,
+  userText: string,
+  meetings: ReadonlyArray<{ id: string; native_id?: string; platform?: string }> = [],
+): string {
+  const context = referenceContext(userText, meetings);
   return context ? `${prompt.trim()}\n\n---\n${context}` : prompt.trim();
 }
 
@@ -834,7 +854,7 @@ export function Chat({ params = {}, variant = "rail" }: ChatProps) {
       : activeMeeting;
     const sendBundleFocus: FocusPayload | null = focusOverride ?? bundleFocus;
     const v = text.trim();
-    const basePrompt = promptWithReferences(prompt, referenceSource.trim());
+    const basePrompt = promptWithReferences(prompt, referenceSource.trim(), meetings);
     const key = chatKey;
     const sessionForSend = session;
     const state = getChatState(key);

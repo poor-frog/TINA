@@ -212,3 +212,60 @@ console.log('worklet zero-copy transfer + single-flight addModule OK');
   }
 }
 console.log('fallback capture clock: monotonic drift slewing prevents +0.96% future drift');
+
+// P2-3: useOutputTimestamp=true slews monotonically without over-slewing after a short partial flush.
+{
+  let driftNode: any;
+  const PrevNode = (globalThis as any).AudioWorkletNode;
+  const origPerf = globalThis.performance;
+  const origNow = Date.now;
+  let fakeNow = 2_000_000;
+  let fakePerf = 1_000;
+  (globalThis as any).AudioWorkletNode = class { port: any = {}; constructor() { driftNode = this; } };
+  Date.now = () => fakeNow;
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => fakePerf } });
+  try {
+    const out = { contextTime: 0.064, performanceTime: fakePerf };
+    const frames: number[] = [];
+    const ctx: any = {
+      currentTime: 0,
+      sampleRate: 16000,
+      audioWorklet: { addModule: async () => {} },
+      getOutputTimestamp: () => out,
+    };
+    await createPcmCaptureNode(ctx, (_pcm, timeline) => { if (timeline) frames.push(timeline.captureMs); }, 'output-slew-worklet', 1024);
+    // Advance output clock ahead of wall clock so futureLeadMs > 500ms, then emit a 128-sample partial flush followed by 1024-sample frame.
+    let sample = 0;
+    for (let i = 0; i < 60; i++) {
+      fakeNow += 50;
+      fakePerf += 64;
+      out.contextTime += 0.064;
+      out.performanceTime = fakePerf;
+      driftNode.port.onmessage({ data: { pcm: new Float32Array(1024), startFrame: sample } });
+      sample += 1024;
+    }
+    const beforePartial = frames.at(-1)!;
+    fakeNow += 8;
+    fakePerf += 8;
+    out.contextTime += 0.008;
+    out.performanceTime = fakePerf;
+    driftNode.port.onmessage({ data: { pcm: new Float32Array(128), startFrame: sample } });
+    sample += 128;
+    const atPartial = frames.at(-1)!;
+    fakeNow += 50;
+    fakePerf += 64;
+    out.contextTime += 0.064;
+    out.performanceTime = fakePerf;
+    driftNode.port.onmessage({ data: { pcm: new Float32Array(1024), startFrame: sample } });
+    const afterPartial = frames.at(-1)!;
+    assert.ok(atPartial >= beforePartial, 'partial flush remains monotonic');
+    assert.ok(afterPartial >= atPartial, 'frame after partial flush never over-slews backward');
+    const leadMs = afterPartial - (fakeNow - 64);
+    assert.ok(leadMs <= 520, `slewed outputTimestamp clock stays bounded near 500ms lead, got ${leadMs}ms`);
+  } finally {
+    Date.now = origNow;
+    Object.defineProperty(globalThis, 'performance', { configurable: true, value: origPerf });
+    (globalThis as any).AudioWorkletNode = PrevNode;
+  }
+}
+console.log('outputTimestamp capture clock: monotonic slewing & partial-flush guard OK');

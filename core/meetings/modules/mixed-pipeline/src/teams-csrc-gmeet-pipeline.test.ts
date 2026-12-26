@@ -655,7 +655,55 @@ await contestedPipeline.dispose();
   check('requestEndpoint bridges CSRC deactivation lead (350ms <= 1000ms) and emits final hypothesis covering quietEndMs',
     bHyps.some((h) => h.participant === 'csrc:501' && h.final === true && h.endMs >= 101_350),
     JSON.stringify(bHyps));
+  // P1-5: Repeated requestEndpoint past real audio end + MAX_CSRC_ENDPOINT_SLACK_MS (1000ms) must NOT chain-bridge.
+  const countBeforeChain = bHyps.length;
+  bNow = 102_250;
+  bridgePipeline.requestEndpoint(0, 102_250);
+  await new Promise((r) => setTimeout(r, 25));
+  check('requestEndpoint does not chain-bridge past MAX_CSRC_ENDPOINT_SLACK_MS from real audio end',
+    bHyps.slice(countBeforeChain).every((h) => h.endMs < 102_250 && !h.final),
+    JSON.stringify(bHyps.slice(countBeforeChain)));
   await bridgePipeline.dispose();
+}
+
+// ── P1-6: Silent unsubmitted tail ([SILENT-SKIP]) still allows bridging stopped CSRC ──
+{
+  let sNow = 200_000;
+  const sHyps: Array<{ participant?: string | null; startMs: number; endMs: number; final: boolean; text: string }> = [];
+  const silentBridgePipeline = new TeamsCsrcGmeetPipeline({
+    lookbackMs: 0,
+    flickerHoldMs: 0,
+    onsetGapMs: 1000,
+    buffer: { scheduleSubmissions: false, now: () => sNow, silenceRmsThreshold: 0.05 },
+    onSegment: () => {},
+    onHypothesis: (h) => sHyps.push({
+      participant: h.participant,
+      startMs: h.startMs,
+      endMs: h.endMs,
+      final: h.final,
+      text: h.text,
+    }),
+    transcribe: async () => ({
+      text: 'TINA ơi kiểm tra tiến độ',
+      language: 'vi',
+      duration: 1.0,
+      segments: [{ text: 'TINA ơi kiểm tra tiến độ', start: 0, end: 1.0 } as any],
+    }),
+  });
+  silentBridgePipeline.recordTransportEvent({ csrc: 601, active: true, tMs: 200_000 });
+  silentBridgePipeline.feedMixedAudio(new Float32Array(8000).fill(0.2), 200_000);
+  silentBridgePipeline.feedMixedAudio(new Float32Array(8000).fill(0.2), 200_500);
+  await silentBridgePipeline.requestTranscription(601, true);
+  // Append 250ms of sub-threshold room silence before CSRC deactivates.
+  silentBridgePipeline.feedMixedAudio(new Float32Array(4000).fill(0.001), 201_000);
+  silentBridgePipeline.recordTransportEvent({ csrc: 601, active: false, tMs: 201_250 });
+  sNow = 201_600;
+  silentBridgePipeline.requestEndpoint(0, 201_600);
+  await new Promise((r) => setTimeout(r, 25));
+  check('silent unsubmitted tail still bridges stopped CSRC endpoint instead of stalling',
+    sHyps.some((h) => h.participant === 'csrc:601' && h.final === true && h.endMs >= 201_600),
+    JSON.stringify(sHyps));
+  await silentBridgePipeline.dispose();
 }
 
 if (failed > 0) process.exit(1);

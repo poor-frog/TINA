@@ -791,6 +791,15 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
         speech_profile=await room_profile(row,session,redis,client_factory,storage=storage) if policy.enabled else None
         ready = False
         reason = None
+        tts_boot_id = ''
+        tts_graced = False
+
+        async def _session_holds_lock() -> bool:
+            held_lock = await redis.get(f'meeting:voice:{mid}:lock')
+            if isinstance(held_lock, bytes):
+                held_lock = held_lock.decode()
+            return bool(held_lock and held_lock.rpartition(':')[0] == session)
+
         if policy.enabled:
             ready_key = f'meeting:voice:{mid}:{session}:ready:{policy.revision}'
             bridge = x_tina_voice_runtime == 'livekit-v1'
@@ -802,10 +811,12 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                 else:
                     verdict = json.loads(cached)
                     ready, reason = verdict['ready'], verdict.get('reason')
+                    tts_boot_id = str(verdict.get('tts_boot_id') or '')
             else:
-                async def _probe_ready() -> tuple[bool, str | None]:
+                async def _probe_ready() -> tuple[bool, str | None, str]:
                     probe_ready = False
                     probe_reason = 'livekit_unavailable' if policy.engine == 'livekit' and not bridge else None
+                    probe_boot_id = ''
                     try:
                         available = await agent(row, 'ready')
                         if any(path not in available['documents'] for path in policy.documents):
@@ -820,6 +831,11 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                                 async with http_client(4) as client:
                                     response = await client.get(url + '/ready', headers={'X-API-Key': os.environ.get('TTS_API_TOKEN', '')}, **timeout_kw)
                                     probe_ready = response.status_code == 200
+                                    if probe_ready:
+                                        with suppress(Exception):
+                                            body = response.json()
+                                            if isinstance(body, dict) and isinstance(body.get('boot_id'), str):
+                                                probe_boot_id = body['boot_id'].strip()[:32]
                         except httpx.HTTPError:
                             pass
                         if not probe_ready: probe_reason = 'tts_unavailable'
@@ -834,10 +850,16 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                         except (httpx.HTTPError, ValueError):
                             probe_ready = False
                         if not probe_ready: probe_reason = 'livekit_unavailable'
-                    # Readiness is advisory; answers always recheck live policy/source fingerprints.
-                    await redis.set(ready_key, json.dumps({'ready': probe_ready, 'reason': probe_reason}),
-                                    ex=15 if probe_ready else 5)
-                    return probe_ready, probe_reason
+                    # Do not cache a transient mid-turn `tts_unavailable` failure while this session
+                    # holds the speech lock (still fail closed on sources/livekit/policy revocation).
+                    if not (probe_reason == 'tts_unavailable' and await _session_holds_lock()):
+                        # Readiness is advisory; answers always recheck live policy/source fingerprints.
+                        await redis.set(
+                            ready_key,
+                            json.dumps({'ready': probe_ready, 'reason': probe_reason, 'tts_boot_id': probe_boot_id}),
+                            ex=15 if probe_ready else 5,
+                        )
+                    return probe_ready, probe_reason, probe_boot_id
 
                 flight_key = f'{ready_key}:{policy.source_profile_id or ""}'
                 task = ready_inflight.get(flight_key)
@@ -850,9 +872,12 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                         if not done_task.cancelled():
                             done_task.exception()
                     task.add_done_callback(_cleanup_ready)
-                ready, reason = await asyncio.shield(task)
-        if ready and speech_profile:
-            warm_key = f'meeting:voice:{mid}:{session}:warm:{hashlib.sha256(speech_profile.encode()).hexdigest()[:16]}'
+                ready, reason, tts_boot_id = await asyncio.shield(task)
+            if not ready and reason == 'tts_unavailable' and await _session_holds_lock():
+                ready, reason, tts_graced = True, None, True
+        if ready and speech_profile and not tts_graced:
+            boot_suffix = f':{tts_boot_id}' if tts_boot_id else ''
+            warm_key = f'meeting:voice:{mid}:{session}:warm:{hashlib.sha256(speech_profile.encode()).hexdigest()[:16]}{boot_suffix}'
             if not await redis.get(warm_key):
                 def _warm_ttl() -> int:
                     raw_ttl = os.environ.get('TINA_VOICE_WARM_TTL_SECONDS', '3600').strip()
@@ -877,7 +902,10 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                     except (httpx.HTTPError, ValueError):
                         ok = False
                     if ok:
-                        await redis.set(warm_key, '1', ex=_warm_ttl())
+                        try:
+                            await redis.set(warm_key, '1', ex=_warm_ttl())
+                        except Exception:
+                            log.warning('Failed to cache voice warmup key for meeting=%s', mid)
                     return ok
 
                 # Coalesce concurrent warmup probes so bot polls/prefetches never stampede TTS.
@@ -896,10 +924,7 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                 if not warm_ok:
                     # Never flip `ready=False` mid-turn while this session actively holds the
                     # room speech lock (which would abort a multi-sentence answer mid-speech).
-                    held_lock = await redis.get(f'meeting:voice:{mid}:lock')
-                    if isinstance(held_lock, bytes):
-                        held_lock = held_lock.decode()
-                    if not (held_lock and held_lock.startswith(f'{session}:')):
+                    if not await _session_holds_lock():
                         ready = False
                         reason = 'tts_unavailable'
         current_progress = None

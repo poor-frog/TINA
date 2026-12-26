@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 import select
+import uuid
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,7 +26,7 @@ log = logging.getLogger("tina.tts")
 class SpeechServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, engine, token, *, max_connections=16, request_timeout=145, max_waiters=6, queue_timeout=30):
+    def __init__(self, address, engine, token, *, max_connections=16, request_timeout=145, max_waiters=6, queue_timeout=30, max_draining=None):
         if len(token) < 32 or not token.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in token):
             raise ValueError("TTS_API_TOKEN must contain at least 32 printable ASCII characters")
         self.engine = engine
@@ -37,7 +38,10 @@ class SpeechServer(ThreadingHTTPServer):
         self.max_waiters = max_waiters
         self.queue_timeout = queue_timeout
         self.connections = threading.BoundedSemaphore(max_connections)
+        draining_cap = max(1, min(8, max_connections // 2)) if max_draining is None else max(1, min(max_draining, max_connections))
+        self.draining = threading.BoundedSemaphore(draining_cap)
         self.request_timeout = request_timeout
+        self.boot_id = uuid.uuid4().hex[:16]
         self.warming=set()
         super().__init__(address, Handler)
 
@@ -76,8 +80,11 @@ class SpeechServer(ThreadingHTTPServer):
             try:
                 while True:
                     # Disconnected/cancelled queued requests must never start native inference.
-                    readable, _, _ = select.select([connection], [], [], 0)
-                    if readable and connection.recv(1, socket.MSG_PEEK) == b'':
+                    try:
+                        readable, _, _ = select.select([connection], [], [], 0)
+                        if readable and connection.recv(1, socket.MSG_PEEK) == b'':
+                            return False
+                    except (OSError, ValueError):
                         return False
                     head = min(self.queue, key=lambda item: (item[0], item[1]))
                     if head is entry and self.busy.acquire(blocking=False):
@@ -131,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle(self):
         try:
             super().handle()
-        except (ConnectionError, TimeoutError):
+        except (ConnectionError, TimeoutError, OSError):
             pass  # Client disconnect or the server's absolute connection deadline.
 
     def setup(self):
@@ -153,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(key, value)
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
             pass  # Stop can disconnect while native synthesis is still returning.
 
     def error(self, status, message):
@@ -168,6 +175,7 @@ class Handler(BaseHTTPRequestHandler):
             "voice": PRESET_VOICE,
             "device": "cpu", "sample_rate": SAMPLE_RATE, "channels": 1,
             "format": "pcm_s16le", "busy": self.server.busy.locked(),"voices":preset_voices(),
+            "boot_id": self.server.boot_id,
             "profiles_supported":len(os.environ.get('TINA_TTS_PROFILE_KEY',''))>=32},ensure_ascii=False).encode())
 
     def do_POST(self):
@@ -235,136 +243,155 @@ class Handler(BaseHTTPRequestHandler):
                 'X-Audio-Sample-Rate': str(SAMPLE_RATE), 'X-Audio-Channels': '1',
                 'Server-Timing': 'synthesis;dur=0'})
         priority = 1 if self.headers.get("X-TTS-Priority", "").strip().lower() == "low" else 0
-        if not self.server.acquire_synthesis(self.connection, priority=priority):
-            return self.error(503, "Speech queue is full, cancelled or timed out")
-        started = time.monotonic()
-        streaming = False
-        failed = False
-        max_audio_bytes = SAMPLE_RATE * 2 * 120
-        # Decouple CPU-bound ONNX synthesis (`self.busy`) from real-time HTTP socket draining
-        # (`paplay`/LiveKit backpressure). The producer pushes synthesized chunks into a bounded
-        # per-request deque and releases `self.busy` the moment synthesis finishes, while this
-        # handler streams chunks to the client concurrently with zero TTFB overhead.
-        buf: deque[tuple[str, bytes | None]] = deque()
-        buf_cond = threading.Condition()
-        disconnect = threading.Event()
-        if meeting_id is not None:
-            options['meeting_id'] = meeting_id
-        conn = self.connection
-
-        def _client_closed() -> bool:
-            if disconnect.is_set():
-                return True
-            try:
-                readable, _, _ = select.select([conn], [], [], 0)
-                if readable and conn.recv(1, socket.MSG_PEEK) == b'':
-                    disconnect.set()
-                    return True
-            except OSError:
-                disconnect.set()
-                return True
-            return False
-
-        def _produce() -> None:
-            chunks = None
-            total = 0
-            status_tag = "eof"
-            try:
-                chunks = self.server.engine.stream(text.strip(), **options)
-                while True:
-                    if _client_closed():
-                        status_tag = "disconnected"
-                        break
-                    try:
-                        audio = next(chunks)
-                    except StopIteration:
-                        break
-                    # A disconnect during a native chunk must not publish its late PCM or start another chunk.
-                    if _client_closed():
-                        status_tag = "disconnected"
-                        break
-                    if not isinstance(audio, bytes) or len(audio) % 2:
-                        raise ValueError('Invalid PCM')
-                    if not audio:
-                        continue
-                    total += len(audio)
-                    if total > max_audio_bytes:
-                        raise ValueError('Audio exceeds bound')
-                    with buf_cond:
-                        buf.append(("chunk", audio))
-                        buf_cond.notify()
-                if status_tag == "eof" and not total:
-                    raise ValueError('Empty PCM')
-                if status_tag == "eof":
-                    log.info("synthesis complete: characters=%d bytes=%d seconds=%.3f",
-                             len(text), total, time.monotonic() - started)
-            except (ConnectionError, TimeoutError):
-                status_tag = "disconnected"
-            except Exception:
-                # Never expose model exception messages: they may contain input text.
-                log.error("synthesis failed")
-                status_tag = "error"
-            finally:
-                try:
-                    if chunks is not None:
-                        chunks.close()
-                except Exception:
-                    log.error('stream cleanup failed')
-                finally:
-                    # Release the global synthesis slot BEFORE signalling EOF/ERROR so callers
-                    # observing stream end immediately see `busy.locked() == False`.
-                    self.server.release_synthesis()
-                    with buf_cond:
-                        buf.append((status_tag, None))
-                        buf_cond.notify_all()
-
-        producer = threading.Thread(target=_produce, daemon=True)
-        producer.start()
+        # Reserve a bounded draining slot strictly below max_connections so slow-reading streams
+        # can never starve /health, /ready, /v1/voices/warm, or fixed-phrase cache hits.
+        if not self.server.draining.acquire(blocking=False):
+            return self.error(503, "Too many active speech streams")
         try:
-            while True:
-                with buf_cond:
-                    while not buf:
-                        buf_cond.wait(0.2)
-                    kind, payload = buf.popleft()
-                if kind == "chunk" and payload is not None:
-                    if not streaming:
-                        self.close_connection = True
-                        self.connection.settimeout(self.server.request_timeout)
-                        self.send_response(200)
-                        for key, value in {
-                            'Content-Type': 'application/octet-stream',
-                            'Transfer-Encoding': 'chunked',
-                            'Connection': 'close',
-                            'Cache-Control': 'no-store',
-                            'X-Audio-Sample-Rate': str(SAMPLE_RATE),
-                            'X-Audio-Channels': '1',
-                            'Server-Timing': f'tts_first_audio;dur={(time.monotonic() - started) * 1000:.1f}',
-                        }.items():
-                            self.send_header(key, value)
-                        self.end_headers()
-                        streaming = True
-                    for offset in range(0, len(payload), 16384):
-                        part = payload[offset:offset + 16384]
-                        self.wfile.write(f'{len(part):X}\r\n'.encode() + part + b'\r\n')
+            if not self.server.acquire_synthesis(self.connection, priority=priority):
+                return self.error(503, "Speech queue is full, cancelled or timed out")
+            producer_started = False
+            try:
+                started = time.monotonic()
+                streaming = False
+                failed = False
+                max_audio_bytes = SAMPLE_RATE * 2 * 120
+                # Decouple CPU-bound ONNX synthesis (`self.busy`) from real-time HTTP socket draining
+                # (`paplay`/LiveKit backpressure). The producer pushes synthesized chunks into a
+                # per-request deque bounded by `max_audio_bytes` and releases `self.busy` the moment
+                # synthesis finishes, while this handler streams chunks concurrently with zero TTFB overhead.
+                buf: deque[tuple[str, bytes | None]] = deque()
+                buf_cond = threading.Condition()
+                disconnect = threading.Event()
+                if meeting_id is not None:
+                    options['meeting_id'] = meeting_id
+                conn = self.connection
+
+                def _client_closed() -> bool:
+                    if disconnect.is_set():
+                        return True
+                    try:
+                        readable, _, _ = select.select([conn], [], [], 0)
+                        if readable and conn.recv(1, socket.MSG_PEEK) == b'':
+                            disconnect.set()
+                            return True
+                    except (OSError, ValueError):
+                        disconnect.set()
+                        return True
+                    return False
+
+                def _produce() -> None:
+                    chunks = None
+                    total = 0
+                    status_tag = "eof"
+                    try:
+                        chunks = self.server.engine.stream(text.strip(), **options)
+                        while True:
+                            if _client_closed():
+                                status_tag = "disconnected"
+                                break
+                            try:
+                                audio = next(chunks)
+                            except StopIteration:
+                                break
+                            # A disconnect during a native chunk must not publish its late PCM or start another chunk.
+                            if _client_closed():
+                                status_tag = "disconnected"
+                                break
+                            if not isinstance(audio, bytes) or len(audio) % 2:
+                                raise ValueError('Invalid PCM')
+                            if not audio:
+                                continue
+                            total += len(audio)
+                            if total > max_audio_bytes:
+                                raise ValueError('Audio exceeds bound')
+                            with buf_cond:
+                                buf.append(("chunk", audio))
+                                buf_cond.notify()
+                        if status_tag == "eof" and not total:
+                            raise ValueError('Empty PCM')
+                        if status_tag == "eof":
+                            log.info("synthesis complete: characters=%d bytes=%d seconds=%.3f",
+                                     len(text), total, time.monotonic() - started)
+                    except (ConnectionError, TimeoutError):
+                        status_tag = "disconnected"
+                    except Exception:
+                        # Never expose model exception messages: they may contain input text.
+                        log.error("synthesis failed")
+                        status_tag = "error"
+                    finally:
+                        try:
+                            if chunks is not None:
+                                chunks.close()
+                        except Exception:
+                            log.error('stream cleanup failed')
+                        finally:
+                            # Release the global synthesis slot BEFORE signalling EOF/ERROR so callers
+                            # observing stream end immediately see `busy.locked() == False`.
+                            self.server.release_synthesis()
+                            with buf_cond:
+                                buf.append((status_tag, None))
+                                buf_cond.notify_all()
+
+                producer = threading.Thread(target=_produce, daemon=True)
+                producer.start()
+                producer_started = True
+            except Exception:
+                if not producer_started:
+                    self.server.release_synthesis()
+                log.error("synthesis producer failed to start")
+                return self.error(503, "Speech synthesis failed")
+            except BaseException:
+                if not producer_started:
+                    self.server.release_synthesis()
+                raise
+            try:
+                while True:
+                    with buf_cond:
+                        while not buf:
+                            buf_cond.wait(0.2)
+                        kind, payload = buf.popleft()
+                    if kind == "chunk" and payload is not None:
+                        if not streaming:
+                            self.close_connection = True
+                            self.connection.settimeout(self.server.request_timeout)
+                            self.send_response(200)
+                            for key, value in {
+                                'Content-Type': 'application/octet-stream',
+                                'Transfer-Encoding': 'chunked',
+                                'Connection': 'close',
+                                'Cache-Control': 'no-store',
+                                'X-Audio-Sample-Rate': str(SAMPLE_RATE),
+                                'X-Audio-Channels': '1',
+                                'Server-Timing': f'tts_first_audio;dur={(time.monotonic() - started) * 1000:.1f}',
+                            }.items():
+                                self.send_header(key, value)
+                            self.end_headers()
+                            streaming = True
+                        for offset in range(0, len(payload), 16384):
+                            part = payload[offset:offset + 16384]
+                            self.wfile.write(f'{len(part):X}\r\n'.encode() + part + b'\r\n')
+                            self.wfile.flush()
+                    elif kind == "eof":
+                        self.wfile.write(b'0\r\n\r\n')
                         self.wfile.flush()
-                elif kind == "eof":
-                    self.wfile.write(b'0\r\n\r\n')
-                    self.wfile.flush()
-                    break
-                elif kind == "error":
-                    failed = True
-                    break
-                else:
-                    # Disconnected: stop without appending a success terminator or error body.
-                    break
-        except (ConnectionError, TimeoutError):
-            disconnect.set()  # Stop disconnects the stream; never append a success terminator or error body.
+                        break
+                    elif kind == "error":
+                        failed = True
+                        break
+                    else:
+                        # Disconnected: stop without appending a success terminator or error body.
+                        break
+            except (ConnectionError, TimeoutError, OSError):
+                disconnect.set()  # Stop disconnects the stream; never append a success terminator or error body.
+            finally:
+                disconnect.set()
+                self.close_connection = True
+                producer.join(timeout=1.0)
+            if failed and not streaming:
+                self.error(503, "Speech synthesis failed")
         finally:
-            disconnect.set()
-            self.close_connection = True
-            producer.join(timeout=1.0)
-        if failed and not streaming:
-            self.error(503, "Speech synthesis failed")
+            self.server.draining.release()
 
 
 def main():
