@@ -7,6 +7,8 @@ export interface TranscriptSegment {
   speaker?: string;
   speaker_id?: string;
   speaker_revision?: number;
+  speaker_status?: 'unknown' | 'observed' | 'confirmed';
+  speaker_avatar_url?: string;
   absolute_start_time: string;
   absolute_end_time: string;
   completed?: boolean;

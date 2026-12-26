@@ -3,7 +3,7 @@ import copy
 import pytest
 from pydantic import ValidationError
 
-from meeting_api.collector.speakers import SpeakerUpdate, observe, overlay, update, view
+from meeting_api.collector.speakers import SpeakerUpdate, observe, overlay, record_avatars, update, valid_avatar_url, view
 from meeting_api.collector.transcript_document import CorrectionConflict
 
 MEETING = {"id": 42, "platform": "google_meet", "native_meeting_id": "abc-defg-hij"}
@@ -178,3 +178,98 @@ def test_teams_csrc_ignores_unknown_speaker_and_unordered_reads_without_source()
     assert speaker["name"] == "v nam"
     assert speaker["status"] == "observed"
     assert speaker["revision"] == rev_before
+
+
+def test_participant_avatars_validate_persist_overlay_and_respect_unknown_and_deletion(monkeypatch):
+    from fastapi.testclient import TestClient
+    from meeting_api.collector import create_app
+    from meeting_api.collector.fakes import InMemoryTranscriptStore
+    from meeting_api.collector.projection import project_list_data, project_response_data
+    from meeting_api.webhooks.delivery import clean_meeting_data
+
+    alice_url = "https://lh3.googleusercontent.com/a/alice-avatar=s96-c"
+    bob_url = "https://lh5.googleusercontent.com/a-/bob-avatar=s128-c"
+
+    assert valid_avatar_url(alice_url) == alice_url
+    assert valid_avatar_url("http://lh3.googleusercontent.com/a/alice") is None
+    assert valid_avatar_url("https://user@lh3.googleusercontent.com/a/alice") is None
+    assert valid_avatar_url("https://lh3.googleusercontent.com:443/a/alice") is None
+    assert valid_avatar_url("https://evil.example.com/a/alice") is None
+
+    # Avatars recorded BEFORE or AFTER observe() attach to speaker view + transcript overlay.
+    data = {}
+    changed, accepted = record_avatars(data, {
+        "participant-a": alice_url,
+        "participant-bad": "https://evil.example.com/evil.png",
+    })
+    assert changed and accepted == 1
+    rows = [segment(participant="participant-a", name="Alice"), segment("turn:2:3000", "turn:2", "participant-b", "Bob")]
+    observe(data, MEETING, rows)
+    assert rows[0]["speaker_avatar_url"] == alice_url
+    assert "speaker_avatar_url" not in rows[1]
+
+    changed2, accepted2 = record_avatars(data, {"participant-b": bob_url})
+    assert changed2 and accepted2 == 1
+    by_name = {s["name"]: s for s in view(data, 42)["speakers"]}
+    assert by_name["Alice"]["avatar_url"] == alice_url
+    assert by_name["Bob"]["avatar_url"] == bob_url
+    overlaid = overlay(rows, data)
+    assert overlaid[0]["speaker_avatar_url"] == alice_url
+    assert overlaid[1]["speaker_avatar_url"] == bob_url
+
+    # Manual rename keeps the avatar; marking speaker unknown hides the avatar.
+    alice_id = by_name["Alice"]["speaker_id"]
+    update(data, MEETING, alice_id, SpeakerUpdate(expected_revision=1, name="Alice Nguyen"), 7)
+    assert overlay([rows[0]], data)[0]["speaker_avatar_url"] == alice_url
+    update(data, MEETING, alice_id, SpeakerUpdate(expected_revision=2, name=None), 7)
+    assert "speaker_avatar_url" not in overlay([rows[0]], data)[0]
+    assert "avatar_url" not in {s["speaker_id"]: s for s in view(data, 42)["speakers"]}[alice_id]
+
+    # Registry stays stripped from list, ordinary data, and webhook payloads.
+    assert "speaker_registry" not in project_response_data(data, viewer_is_owner=True)
+    assert "speaker_registry" not in project_response_data(data, viewer_is_owner=False)
+    assert "speaker_registry" not in project_list_data(data)
+    assert "speaker_registry" not in clean_meeting_data(data)
+
+    # Internal bot callback enforces x-internal-secret + active session and exposes avatar_url to viewers.
+    monkeypatch.setenv("INTERNAL_API_SECRET", "top-secret-avatar-key")
+    store = InMemoryTranscriptStore()
+    mid = store.seed_meeting(
+        user_id=7,
+        platform="google_meet",
+        native_meeting_id="nqm-edgq-wxs",
+        status="active",
+        sessions=["sess-live"],
+        data={"transcript_viewers": [88]},
+        segments=[segment(participant="participant-a", name="Alice")],
+    )
+    client = TestClient(create_app(store, None))
+    assert client.post(
+        "/bots/internal/callback/participant-avatars",
+        json={"meeting_id": mid, "session_uid": "sess-live", "avatars": {"participant-a": alice_url}},
+    ).status_code == 401
+    assert client.post(
+        "/bots/internal/callback/participant-avatars",
+        headers={"x-internal-secret": "wrong"},
+        json={"meeting_id": mid, "session_uid": "sess-live", "avatars": {"participant-a": alice_url}},
+    ).status_code == 401
+    assert client.post(
+        "/bots/internal/callback/participant-avatars",
+        headers={"x-internal-secret": "top-secret-avatar-key"},
+        json={"meeting_id": mid, "session_uid": "wrong-session", "avatars": {"participant-a": alice_url}},
+    ).status_code == 409
+    ok = client.post(
+        "/bots/internal/callback/participant-avatars",
+        headers={"x-internal-secret": "top-secret-avatar-key"},
+        json={"meeting_id": mid, "session_uid": "sess-live", "avatars": {"participant-a": alice_url, "x": "http://bad.test/a.png"}},
+    )
+    assert ok.status_code == 200 and ok.json() == {"ok": True, "stored": 1}
+
+    # Owner gets avatar_url on /speakers AND both owner & shared viewer get speaker_avatar_url on transcript segments.
+    speakers_resp = client.get(f"/transcripts/by-id/{mid}/speakers", headers={"x-user-id": "7"}).json()
+    assert speakers_resp["speakers"][0]["avatar_url"] == alice_url
+    owner_doc = client.get(f"/transcripts/by-id/{mid}", headers={"x-user-id": "7"}).json()
+    shared_doc = client.get(f"/transcripts/by-id/{mid}", headers={"x-user-id": "88"}).json()
+    assert owner_doc["segments"][0]["speaker_avatar_url"] == alice_url
+    assert shared_doc["segments"][0]["speaker_avatar_url"] == alice_url
+    assert "speaker_registry" not in shared_doc["data"]

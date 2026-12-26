@@ -7,7 +7,7 @@
  * pins the hint-edge logic that has no business touching a page.
  * Run: npx tsx src/gmeet-speakers.test.ts   (the package's `npm test` chains both)
  */
-import { createGmeetSpeakers } from './gmeet-speakers.js';
+import { createGmeetSpeakers, validGmeetAvatarUrl } from './gmeet-speakers.js';
 
 let failed = 0;
 const check = (name: string, cond: boolean) => { console.log(`  ${cond ? '✅' : '❌'} ${name}`); if (!cond) failed++; };
@@ -43,6 +43,9 @@ class FakeEl {
   getAttribute(n: string): string | null { return n in this.attrs ? this.attrs[n] : null; }
   hasAttribute(n: string): boolean { return n in this.attrs; }
   get classList() { const s = new Set((this.attrs['class'] || '').split(/\s+/).filter(Boolean)); return { contains: (c: string) => s.has(c) }; }
+  get src(): string { return this.attrs['src'] || ''; }
+  get currentSrc(): string { return this.attrs['currentSrc'] || this.attrs['src'] || ''; }
+  getClientRects(): any[] { return this.attrs['data-hidden'] === '1' ? [] : [1]; }
   private desc(): FakeEl[] { const out: FakeEl[] = []; const w = (e: FakeEl) => { for (const k of e.kids) { out.push(k); w(k); } }; w(this); return out; }
   querySelector(sel: string): FakeEl | null { const c = compile(sel); for (const d of this.desc()) if (c(d)) return d; return null; }
   querySelectorAll(sel: string): FakeEl[] { const c = compile(sel); return this.desc().filter(c); }
@@ -210,6 +213,83 @@ const tile = (id: string, name: string, opts: { speaking?: boolean; self?: boole
   check('duplicate participant-id merges speaking glow from later video tile', sp.litNames().includes('Alice'));
   check('real tile after effects phantom with same id clears effects and preserves glow', sp.litNames().includes('Bob'));
   check('duplicate participant-ids collapse to unique tiles', sp.getState().tiles.length === 2);
+  sp.destroy();
+}
+
+// ── participant avatar capture (visible + hidden camera-on + size dedup + strict URLs) ──
+{
+  check('validGmeetAvatarUrl accepts https lh3.googleusercontent.com',
+    validGmeetAvatarUrl('https://lh3.googleusercontent.com/a/photo=s96-c') === 'https://lh3.googleusercontent.com/a/photo=s96-c');
+  check('validGmeetAvatarUrl rejects http, foreign hosts, credentials, and ports',
+    validGmeetAvatarUrl('http://lh3.googleusercontent.com/a/photo') === undefined
+    && validGmeetAvatarUrl('https://evil.example.com/a/photo') === undefined
+    && validGmeetAvatarUrl('https://user@lh3.googleusercontent.com/a/photo') === undefined
+    && validGmeetAvatarUrl('https://lh3.googleusercontent.com:8443/a/photo') === undefined);
+
+  const updates: Record<string, string>[] = [];
+  let clock = 10_000;
+  const aliceUrl64 = 'https://lh3.googleusercontent.com/a/alice-photo=s64-c-mo';
+  const aliceUrl192 = 'https://lh3.googleusercontent.com/a/alice-photo=w192-h192-c-mo';
+  const bobUrl = 'https://lh5.googleusercontent.com/a-/bob-photo=s128-c';
+  const conflictUrl = 'https://lh3.googleusercontent.com/a/other-person=s64-c';
+
+  const selfWithAvatar = e('div', { 'data-participant-id': 'self-1', 'data-self-name': 'TINA Bot' }, [
+    t('span', 'TINA Bot', { class: 'notranslate' }),
+    e('img', { src: 'https://lh3.googleusercontent.com/a/bot=s64-c' }),
+  ]);
+  const effectsWithAvatar = e('div', { 'data-participant-id': 'fx-1', 'aria-label': 'Backgrounds and effects' }, [
+    e('img', { src: 'https://lh3.googleusercontent.com/a/fx=s64-c' }),
+  ]);
+  const aliceTile = e('div', { 'data-participant-id': 'spaces/x/devices/1' }, [
+    t('span', 'Alice', { class: 'notranslate' }),
+    e('img', { src: aliceUrl64 }),
+    e('img', { src: aliceUrl192 }),
+    e('img', { src: 'https://evil.example.com/tracker.png' }),
+  ]);
+  const bobCameraOnTile = e('div', { 'data-participant-id': 'spaces/x/devices/2' }, [
+    t('span', 'Bob', { class: 'notranslate' }),
+    e('img', { src: bobUrl, 'data-hidden': '1' }),
+  ]);
+
+  setDoc(e('body', {}, [selfWithAvatar, effectsWithAvatar, aliceTile, bobCameraOnTile]));
+  const sp = createGmeetSpeakers({
+    pollMs: 10,
+    avatarPollMs: 1000,
+    now: () => clock,
+    onAvatars: (map) => updates.push(map),
+  });
+  tick();
+  check('emits remote visible + hidden camera-on avatars and ignores self/effects/foreign URLs',
+    updates.length === 1
+    && updates[0]['spaces/x/devices/1'] === aliceUrl64
+    && updates[0]['spaces/x/devices/2'] === bobUrl
+    && !('self-1' in updates[0])
+    && !('fx-1' in updates[0]));
+
+  // Unchanged scan after interval does not re-emit spam.
+  clock += 2000;
+  tick();
+  check('unchanged avatars do not re-emit', updates.length === 1);
+
+  // Departed Bob retains last unambiguous avatar in cache.
+  setDoc(e('body', {}, [selfWithAvatar, aliceTile]));
+  clock += 2000;
+  tick();
+  const retained = sp.getAvatars();
+  check('departed participant retains last observed avatar',
+    retained['spaces/x/devices/2'] === bobUrl && retained['spaces/x/devices/1'] === aliceUrl64);
+
+  // Conflicting distinct URLs on same participant invalidate that participant fail-closed.
+  const conflictingAlice = e('div', { 'data-participant-id': 'spaces/x/devices/1' }, [
+    t('span', 'Alice', { class: 'notranslate' }),
+    e('img', { src: aliceUrl64 }),
+    e('img', { src: conflictUrl }),
+  ]);
+  setDoc(e('body', {}, [conflictingAlice]));
+  clock += 2000;
+  tick();
+  check('conflicting avatar URLs on same tile evict cached avatar',
+    !('spaces/x/devices/1' in sp.getAvatars()));
   sp.destroy();
 }
 

@@ -541,6 +541,38 @@ class SqlAlchemyTranscriptStore:
             await db.commit()
             return view(data, meeting_id)
 
+    async def record_speaker_avatars(self, meeting_id: int, session_uid: str, avatars: dict[str, str]) -> Optional[dict]:
+        import copy
+        from sqlalchemy import select
+        from .models import Meeting, MeetingSession
+        from .speakers import record_avatars
+        active_statuses = ("requested", "joining", "awaiting_admission", "needs_help", "active", "stopping")
+        async with self._session_factory() as db:
+            meeting = (await db.execute(select(Meeting).where(Meeting.id == meeting_id).with_for_update())).scalars().first()
+            if (
+                meeting is None
+                or meeting.platform != "google_meet"
+                or meeting.status not in active_statuses
+                or (meeting.data or {}).get("artifact_deletion")
+            ):
+                return None
+            session_row = (
+                await db.execute(
+                    select(MeetingSession.id).where(
+                        MeetingSession.meeting_id == meeting_id,
+                        MeetingSession.session_uid == session_uid,
+                    )
+                )
+            ).scalars().first()
+            if session_row is None:
+                return None
+            data = copy.deepcopy(meeting.data or {})
+            changed, accepted = record_avatars(data, avatars)
+            if changed:
+                meeting.data = data
+                await db.commit()
+            return {"stored": accepted}
+
     async def get_transcript_document(self, user_id, meeting_id):
         from sqlalchemy import select
         from .models import Meeting, Transcription

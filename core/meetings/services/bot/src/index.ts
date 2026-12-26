@@ -33,6 +33,7 @@ import { LiveKitStt } from './livekit-stt.js';
 import { livekitVadFactory } from './vad-shadow.js';
 import { createTtsPlayback } from './tts-playback.js';
 import { createSpeechHandler, createSpeechReporter } from './speech-status.js';
+import { createParticipantAvatarReporter } from './participant-avatars.js';
 import { createRedisTranscriptSink, redisClientFrom } from './adapters/transcript-redis.js';
 import { createRedisActsSource, redisActsClientFrom } from './adapters/acts-redis.js';
 import { createBrowserJoinDriver } from './join-driver.js';
@@ -259,6 +260,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     const speak = createSpeakController(session.page, inv, log => createTtsPlayback(log,
       {meetingId:inv.meeting_id,service:text=>api?.speechService?.(text),profile:()=>api?.speechProfile?.()}));
     const reporter = createSpeechReporter(inv);
+    const reportParticipantAvatars = inv.platform === 'google_meet' ? createParticipantAvatarReporter(inv) : undefined;
     const remoteNoise=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
       ?new NoiseSuppressor(livekitNoiseFactory(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN)):undefined;
     const sttStream=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
@@ -341,7 +343,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       startCapture: () => startCaptureBridge(sess.page, inv, bp, signalRecorder?.sink, publishChat, remoteAudioActivity,
         voice ? (channel, pcm, stamp, participant, startSample) => voice.feed(channel, pcm, stamp, participant, startSample) : undefined,
         remoteNoise ? (frame,deliver)=>remoteNoise.feed(frame,deliver)
-          : voice ? (frame,deliver)=>voice.processAudio(frame,deliver) : undefined),   // on the live meeting page
+          : voice ? (frame,deliver)=>voice.processAudio(frame,deliver) : undefined,
+        reportParticipantAvatars ? (avatars) => { void reportParticipantAvatars(avatars); } : undefined),   // on the live meeting page
       startRecording: rec ? () => startRecording(sess.page, inv, rec) : undefined,          // MediaRecorder → recording.v1
       engine: {
         start: () => {

@@ -13,7 +13,7 @@ import { createHoldStopButton, createInviteButton } from './bot-action-controls'
 import { createAccountMenu, createCopyNotesButton, createLanguageListbox } from './meet-toolbar-controls';
 import { botFetch, botMeetingFromPostResponse, hasOwnedBotInRoom, listBotMeetings, noopBotTranscriptHandle, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, readBotTranscript, stopBotMeeting, watchBotTranscript, type BotConnection, type BotMeeting, type BotProcessedNotes, type BotSpeakerLink, type BotTranscriptHandle } from './bot-transcript';
 import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, resolveEndpoint, safeProfileImage, sessionCommand, storedAccount } from './extension-session';
-import { meetAvatarUrl } from './meet-avatars';
+import { meetAvatarUrl, resolveAccountAvatar } from './meet-avatars';
 import type { TranscriptSegment } from './transcript-rendering';
 import type { VoiceReply } from './voice-replies';
 import {
@@ -518,8 +518,16 @@ function renderTranslationStatus(): void {
 }
 
 function speakerPhoto(segment: TranscriptSegment): string | undefined {
+  if (segment.speaker_status === 'unknown') return undefined;
   const link = segment.speaker_id && speakerLinks.get(segment.speaker_id);
-  if (link && link.revision === segment.speaker_revision) return avatarUrls.get(link.participantId);
+  if (link && link.revision === segment.speaker_revision) {
+    const livePhoto = avatarUrls.get(link.participantId);
+    if (livePhoto) return livePhoto;
+    if (link.avatarUrl) return link.avatarUrl;
+  }
+  const backendPhoto = meetAvatarUrl(segment.speaker_avatar_url);
+  if (backendPhoto) return backendPhoto;
+  return resolveAccountAvatar(segment.speaker, config.account?.name, safeProfileImage(config.account?.image));
 }
 
 function requestAvatars(): void {

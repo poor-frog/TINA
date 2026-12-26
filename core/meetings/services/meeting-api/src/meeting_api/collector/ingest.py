@@ -141,6 +141,7 @@ def _to_native_wire(native: str, seg: dict) -> dict:
             **({"speaker_status": seg["speaker_status"]} if seg.get("speaker_status") else {}),
             **({"speaker_id": seg["speaker_id"]} if seg.get("speaker_id") else {}),
             **({"speaker_revision": seg["speaker_revision"]} if seg.get("speaker_revision") is not None else {}),
+            **({"speaker_avatar_url": seg["speaker_avatar_url"]} if seg.get("speaker_avatar_url") else {}),
         }],
     }
 

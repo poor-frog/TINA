@@ -69,6 +69,7 @@ class InMemoryTranscriptStore:
         updated_at: str = "2026-06-20T09:00:05Z",
         constructed_meeting_url: Optional[str] = None,
         segments: Optional[list[dict]] = None,
+        sessions: Optional[list[str]] = None,
     ) -> int:
         mid = meeting_id if meeting_id is not None else self._next_id
         self._next_id = max(self._next_id, mid + 1)
@@ -85,6 +86,7 @@ class InMemoryTranscriptStore:
             "created_at": created_at,
             "updated_at": updated_at,
             "segments": {s["segment_id"]: s for s in (segments or [])},
+            **({"sessions": list(sessions)} if sessions is not None else {}),
         }
         return mid
 
@@ -180,6 +182,23 @@ class InMemoryTranscriptStore:
         from .processed_notes import invalidate
         invalidate(meeting['data'], meeting_id, speaker_id=speaker_id)
         return view(meeting["data"], meeting_id)
+
+    async def record_speaker_avatars(self, meeting_id: int, session_uid: str, avatars: dict[str, str]) -> Optional[dict]:
+        from .speakers import record_avatars
+        active_statuses = ("requested", "joining", "awaiting_admission", "needs_help", "active", "stopping")
+        meeting = self._meetings.get(meeting_id)
+        if (
+            meeting is None
+            or meeting.get("platform") != "google_meet"
+            or meeting.get("status") not in active_statuses
+            or meeting["data"].get("artifact_deletion")
+        ):
+            return None
+        sessions = meeting.get("sessions")
+        if sessions is not None and session_uid not in sessions:
+            return None
+        _, accepted = record_avatars(meeting["data"], avatars)
+        return {"stored": accepted}
 
     async def get_transcript_document(self, user_id, meeting_id):
         from .transcript_document import document

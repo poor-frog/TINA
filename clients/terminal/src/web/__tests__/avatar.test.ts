@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveUserAvatarImage } from "../Avatar";
+import { resolveSpeakerAvatarImage, resolveUserAvatarImage, validGoogleAvatarUrl } from "../Avatar";
 
 describe("resolveUserAvatarImage", () => {
   const user = { name: "Nam Thái Việt", image: "https://example.com/nam.jpg" };
@@ -48,5 +48,30 @@ describe("resolveUserAvatarImage", () => {
 
   it("returns null when the signed-in user has no avatar image", () => {
     expect(resolveUserAvatarImage("v nam", { name: "Nam Thái Việt", image: null })).toBeNull();
+  });
+});
+
+describe("resolveSpeakerAvatarImage", () => {
+  const currentUser = { name: "Quang Thanh", image: "https://lh3.googleusercontent.com/a/me=s96-c" };
+  const otherAvatar = "https://lh4.googleusercontent.com/a-/other-participant=s96-c";
+
+  it("shows captured Google Meet avatars for other participants", () => {
+    expect(resolveSpeakerAvatarImage(otherAvatar, "Minh Anh", currentUser)).toBe(otherAvatar);
+  });
+
+  it("prefers captured Google Meet avatar and falls back to signed-in user photo for self", () => {
+    expect(resolveSpeakerAvatarImage(otherAvatar, "Quang Thanh", currentUser)).toBe(otherAvatar);
+    expect(resolveSpeakerAvatarImage(undefined, "Quang Thanh", currentUser)).toBe(currentUser.image);
+    expect(resolveSpeakerAvatarImage(undefined, "Minh Anh", currentUser)).toBeNull();
+  });
+
+  it("rejects untrusted URLs, unknown speakers, and unverified labels", () => {
+    expect(validGoogleAvatarUrl("http://lh3.googleusercontent.com/a/me")).toBeNull();
+    expect(validGoogleAvatarUrl("https://evil.example.com/a/me.png")).toBeNull();
+    expect(validGoogleAvatarUrl("https://user@lh3.googleusercontent.com/a/me")).toBeNull();
+    expect(validGoogleAvatarUrl("https://lh3.googleusercontent.com:8443/a/me")).toBeNull();
+    expect(resolveSpeakerAvatarImage("https://evil.example.com/a/me.png", "Minh Anh", currentUser)).toBeNull();
+    expect(resolveSpeakerAvatarImage(otherAvatar, "Unknown speaker", currentUser)).toBeNull();
+    expect(resolveSpeakerAvatarImage(otherAvatar, "Minh Anh (Unverified)", currentUser)).toBeNull();
   });
 });

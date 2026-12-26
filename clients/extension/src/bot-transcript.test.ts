@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { botBase, botMeetingFromPostResponse, botSegments, hasOwnedBotInRoom, listBotMeetings, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, stopBotMeeting, watchBotTranscript } from './bot-transcript';
-import { meetAvatarUrl, readMeetAvatars } from './meet-avatars';
+import { meetAvatarUrl, readMeetAvatars, resolveAccountAvatar } from './meet-avatars';
 import { notesPreview, recapGroups, recapText } from './meet-notes';
 import { voiceReplies, voiceReplyTime, voiceSources } from './voice-replies';
 
@@ -48,10 +48,29 @@ assert.equal(meetAvatarUrl('http://lh3.googleusercontent.com/photo'), undefined)
   assert.deepEqual(read(updated), [['meet-a', updated]]);
   assert.deepEqual(read(avatar, updated), [], 'conflicting URLs invalidate the cached photo');
   assert.deepEqual(read(), []);
+
+  // Hidden camera-on fallback + width/height size normalization + skipping effects tiles.
+  const hiddenCache = new Map<string, string>();
+  const sized = 'https://lh3.googleusercontent.com/a/photo=w192-h192-c-mo';
+  const cameraOn = readMeetAvatars({
+    querySelectorAll: () => [
+      { src: avatar, getClientRects: () => [], closest: () => ({ getAttribute: () => 'meet-cam' }) },
+      { src: sized, getClientRects: () => [], closest: () => ({ getAttribute: () => 'meet-cam' }) },
+      { src: updated, getClientRects: () => [1], closest: () => ({ getAttribute: (name: string) => name === 'aria-label' ? 'Backgrounds and effects' : 'meet-fx' }) },
+    ],
+  } as unknown as Document, hiddenCache);
+  assert.deepEqual(cameraOn, [['meet-cam', avatar]]);
+
+  // Signed-in user fallback matches diacritics/reordered names and refuses other speakers/unknown.
+  assert.equal(resolveAccountAvatar('Quang Thành', 'Quang Thanh', avatar), avatar);
+  assert.equal(resolveAccountAvatar('Thanh Quang', 'Quang Thanh', avatar), avatar);
+  assert.equal(resolveAccountAvatar('Unknown speaker', 'Quang Thanh', avatar), undefined);
+  assert.equal(resolveAccountAvatar('Minh Anh', 'Quang Thanh', avatar), undefined);
 }
 {
   const originalFetch = globalThis.fetch;
   const observed = { speaker_id: 'speaker-a', participant_id: 'meet-a', source: 'meet_dom', status: 'observed', revision: 2 };
+  const avatar = 'https://lh3.googleusercontent.com/a/photo=s96-c';
   const signal = new AbortController().signal;
   try {
     globalThis.fetch = (async (url: string) => {
@@ -61,6 +80,25 @@ assert.equal(meetAvatarUrl('http://lh3.googleusercontent.com/photo'), undefined)
       ] });
     }) as typeof fetch;
     assert.deepEqual([...await readBotSpeakerLinks(config, 12, signal)], [['speaker-a', { participantId: 'meet-a', revision: 2 }]]);
+    globalThis.fetch = (async () => Response.json({
+      meeting_id: 12,
+      speakers: [
+        { ...observed, avatar_url: avatar },
+        { ...observed, speaker_id: 'speaker-d', participant_id: 'meet-d', avatar_url: 'https://evil.example/a.png' },
+      ],
+    })) as typeof fetch;
+    assert.deepEqual([...await readBotSpeakerLinks(config, 12, signal)], [
+      ['speaker-a', { participantId: 'meet-a', revision: 2, avatarUrl: avatar }],
+      ['speaker-d', { participantId: 'meet-d', revision: 2 }],
+    ]);
+    assert.equal(
+      botSegments({ ...doc(), segments: [{ ...doc().segments[0], speaker_avatar_url: avatar }] }, meeting)[0].speaker_avatar_url,
+      avatar,
+    );
+    assert.equal(
+      botSegments({ ...doc(), segments: [{ ...doc().segments[0], speaker_avatar_url: 'http://bad.test/a.png' }] }, meeting)[0].speaker_avatar_url,
+      undefined,
+    );
     globalThis.fetch = async () => Response.json({ meeting_id: 13, speakers: [observed] });
     assert.equal((await readBotSpeakerLinks(config, 12, signal)).size, 0);
     globalThis.fetch = async () => new Response('', { status: 403 });

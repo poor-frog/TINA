@@ -69,6 +69,7 @@ interface SegmentDTO {
   segment_id?: string;
   revision?: number;
   speaker_id?: string; speaker_key?: string; speaker_status?: "unknown" | "observed" | "confirmed"; speaker_revision?: number;
+  speaker_avatar_url?: string | null;
   start?: number | null;
   end?: number | null;
   session_uid?: string | null;
@@ -654,7 +655,9 @@ export async function fetchDurableTranscript(
       .map((s) => ({
         t: formatTranscriptTime(s.start), speaker: s.speaker ?? "Speaker", text: s.text ?? "",
         id: s.segment_id, revision: s.revision ?? 0, speakerId: s.speaker_id, speakerKey: s.speaker_key, speakerStatus: s.speaker_status,
-        speakerRevision: s.speaker_revision ?? 0, tsMs: epochMs(s.start), endTsMs: epochMs(s.end),
+        speakerRevision: s.speaker_revision ?? 0,
+        speakerAvatarUrl: typeof s.speaker_avatar_url === "string" && s.speaker_avatar_url.startsWith("https://") ? s.speaker_avatar_url : undefined,
+        tsMs: epochMs(s.start), endTsMs: epochMs(s.end),
         sessionUid: s.session_uid ?? undefined,
         completed: s.completed !== false,
       }));

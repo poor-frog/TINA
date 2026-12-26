@@ -35,7 +35,7 @@ import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { MEETING_SEEK_EVENT, type OpenMeetingDetail } from "../canvas/actions";
 import { WebIcon } from "./Icons";
 import { describeAgentTool } from "./AgentActivitySteps";
-import { WebAvatar, resolveUserAvatarImage } from "./Avatar";
+import { WebAvatar, resolveSpeakerAvatarImage } from "./Avatar";
 import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { Markdown } from "../ui-kit/Markdown";
 import { Select, type SelectOption } from "../ui-kit/Select";
@@ -727,6 +727,7 @@ export function mergeMeetingTranscriptLines(
       speakerKey: seg.speakerKey,
       speakerStatus: seg.speakerStatus,
       speakerRevision: seg.speakerRevision,
+      speakerAvatarUrl: seg.speakerAvatarUrl,
       completed: liveCompleted,
     };
 
@@ -759,6 +760,12 @@ export function mergeMeetingTranscriptLines(
       speakerKey: mapped.speakerKey ?? existing.speakerKey,
       speakerStatus: keepCanonicalSpeaker ? existing.speakerStatus : (mapped.speakerStatus ?? existing.speakerStatus),
       speakerRevision: keepCanonicalSpeaker ? existing.speakerRevision : (mapped.speakerRevision ?? existing.speakerRevision),
+      speakerAvatarUrl:
+        (keepCanonicalSpeaker ? existing.speakerStatus : (mapped.speakerStatus ?? existing.speakerStatus)) === "unknown"
+          ? undefined
+          : keepCanonicalSpeaker
+            ? (existing.speakerAvatarUrl ?? mapped.speakerAvatarUrl)
+            : (mapped.speakerAvatarUrl ?? existing.speakerAvatarUrl),
       completed,
     });
   }
@@ -2679,12 +2686,16 @@ export function MeetingDetailView({
   const hostIsPerson = Boolean(personHostName);
   const platformLabel = m?.platform?.trim() || "";
   const hostName = personHostName || platformLabel || "Host";
-  const hostAvatarImage =
-    !hostIsPerson || !user?.image
-      ? null
-      : !candidateParticipant && !candidateSpeaker && candidateUser
-        ? user.image
-        : resolveUserAvatarImage(personHostName, user);
+  const hostTarget = personHostName.trim().toLowerCase();
+  const matchedHostAvatarUrl = hostTarget
+    ? (allLines.find((line) => line.speakerAvatarUrl && line.speaker.trim().toLowerCase() === hostTarget)
+        ?.speakerAvatarUrl ?? null)
+    : null;
+  const hostAvatarImage = !hostIsPerson
+    ? null
+    : !candidateParticipant && !candidateSpeaker && candidateUser
+      ? (user?.image ?? null)
+      : resolveSpeakerAvatarImage(matchedHostAvatarUrl, personHostName, user);
   const whenText = m ? meetingWhenLabel(m) : "";
   const durationLabel = fallbackDurationSec > 0 ? formatTalkDuration(fallbackDurationSec * 1000) : "";
   const showPlatformChip = hostIsPerson && Boolean(platformLabel);

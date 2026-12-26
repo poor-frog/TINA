@@ -17,6 +17,27 @@ function hashName(name: string): number {
 const UNVERIFIED_RE = /\(\s*unverified\s*\)/i;
 const ROLE_SUFFIX_RE =
   /\s*\((?:guest|external|organizer|presenter|host|you|ban|khach)\)\s*$/i;
+const GOOGLE_AVATAR_HOST_RE = /^lh\d+\.googleusercontent\.com$/;
+
+/** Strictly validate a captured Google Meet participant avatar URL. */
+export function validGoogleAvatarUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !value || value.length > 2048) return null;
+  try {
+    const parsed = new URL(value);
+    if (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port &&
+      GOOGLE_AVATAR_HOST_RE.test(parsed.hostname.toLowerCase())
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 function normalizePersonTokens(raw?: string | null): string[] {
   let cleaned = (raw || "")
@@ -97,6 +118,22 @@ export function resolveUserAvatarImage(
     return user.image;
   }
   return null;
+}
+
+/** Resolve any meeting speaker's avatar: prefer a validated Google Meet participant
+ *  photo captured by the bot (works for all participants, live and post-meeting),
+ *  then fall back to the signed-in user's own profile photo when the speaker matches them. */
+export function resolveSpeakerAvatarImage(
+  speakerAvatarUrl?: string | null,
+  personName?: string | null,
+  user?: { name?: string | null; image?: string | null } | null,
+): string | null {
+  if (!personName || UNVERIFIED_RE.test(personName)) return null;
+  const trimmed = personName.trim();
+  if (!trimmed || trimmed.toLowerCase() === "unknown speaker") return null;
+  const captured = validGoogleAvatarUrl(speakerAvatarUrl);
+  if (captured) return captured;
+  return resolveUserAvatarImage(trimmed, user);
 }
 
 export function WebAvatar({

@@ -198,7 +198,9 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
             image.referrerPolicy = 'no-referrer';
             image.hidden = true;
             image.addEventListener('load', () => { image.hidden = false; }, { once: true });
+            image.addEventListener('error', () => { image.hidden = true; }, { once: true });
             image.src = url;
+            if (image.complete && image.naturalWidth > 0) image.hidden = false;
             turn.photo = image;
             turn.avatar.append(image);
           }

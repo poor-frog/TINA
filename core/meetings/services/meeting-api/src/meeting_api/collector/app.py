@@ -41,7 +41,7 @@ import httpx
 
 from fastapi import APIRouter, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .meeting_link import parse_meeting_url
 from .obs import TraceMiddleware as _DefaultTraceMiddleware
@@ -59,6 +59,13 @@ class CanonicalSelection(BaseModel):
     segment_ids: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(
         min_length=1, max_length=2000,
     )
+
+
+class ParticipantAvatarReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    meeting_id: int = Field(gt=0)
+    session_uid: str = Field(min_length=1, max_length=128)
+    avatars: dict[str, str] = Field(default_factory=dict)
 
 
 # The two INTENT states the USER owns (pre-FSM). The user dropdown is the source of truth for
@@ -433,6 +440,24 @@ def build_router(
         if result is None:
             raise HTTPException(404, "Speaker not found")
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+
+    @router.post("/bots/internal/callback/participant-avatars", include_in_schema=False)
+    async def participant_avatars_callback(
+        body: ParticipantAvatarReport,
+        x_internal_secret: Optional[str] = Header(default=None),
+    ):
+        expected = os.environ.get("INTERNAL_API_SECRET", "")
+        if not expected or not hmac.compare_digest((x_internal_secret or "").encode(), expected.encode()):
+            raise HTTPException(401, "Unauthorized")
+        if len(body.avatars) > 200:
+            raise HTTPException(422, "Too many participant avatars in one update")
+        recorder = getattr(store, "record_speaker_avatars", None)
+        if recorder is None:
+            raise HTTPException(503, "Avatar updates are unavailable")
+        result = await recorder(body.meeting_id, body.session_uid, body.avatars)
+        if result is None:
+            raise HTTPException(409, "Meeting session is not active for avatar updates")
+        return {"ok": True, **result}
 
     @router.get("/transcripts/by-id/{meeting_id}/refinement")
     async def refinement_status(meeting_id: int, x_user_id: Optional[str] = Header(default=None)):

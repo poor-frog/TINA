@@ -177,6 +177,10 @@ class TranscriptStore(Protocol):
         """Atomically CAS the identity and enqueue a metadata-only revision event."""
         ...
 
+    async def record_speaker_avatars(self, meeting_id: int, session_uid: str, avatars: dict[str, str]) -> Optional[dict]:
+        """Bot-internal update: attach validated Google Meet participant avatar URLs for an active session."""
+        ...
+
     async def get_meeting_participants(
         self, user_id: int, platform: str, native_meeting_id: str,
         meeting_id: Optional[int] = None,

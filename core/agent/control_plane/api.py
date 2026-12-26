@@ -5024,6 +5024,7 @@ def create_app(
                             "completed": seg.get("completed", True),
                             "id": seg.get("segment_id"), **({"speakerKey": seg["speaker_key"]} if seg.get("speaker_key") else {}),
                             **({"speakerStatus": seg["speaker_status"]} if seg.get("speaker_status") else {}),
+                            **({"speakerAvatarUrl": seg["speaker_avatar_url"]} if seg.get("speaker_avatar_url") else {}),
                             **({"speakerId": seg["speaker_id"], "speakerRevision": seg.get("speaker_revision")} if seg.get("speaker_id") else {})}, cursor())
 
             def retract_event(payload):

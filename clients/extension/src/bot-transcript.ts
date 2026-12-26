@@ -1,11 +1,12 @@
 import { sessionCommand, type ExtensionAccount, type SessionResult } from './extension-session';
+import { meetAvatarUrl } from './meet-avatars';
 import type { TranscriptSegment } from './transcript-rendering';
 import { voiceReplies, voiceSources, type VoiceReply } from './voice-replies';
 
 export interface BotConnection { botGatewayUrl: string; account?: ExtensionAccount; legacyKey?: string }
 export interface DesktopConnection { gatewayUrl: string; apiKey: string }
 export interface BotMeeting { id: number; platform: string; nativeMeetingId: string; title: string; status: string; startMs: number; shared?: boolean; joinFailureSummary?: string; autoRetry?: { state: string; attempt: number; max_attempts: number } }
-export interface BotSpeakerLink { participantId: string; revision: number }
+export interface BotSpeakerLink { participantId: string; revision: number; avatarUrl?: string }
 export interface BotProcessedNote {
   id: string;
   segmentId?: string;
@@ -241,8 +242,10 @@ export function botSegments(body: any, meeting: BotMeeting): TranscriptSegment[]
     };
     // Legacy API rows can omit IDs; this fallback is only a local render key, never written back.
     const id = row.segment_id || `legacy:${meeting.id}:${index}`;
+    const avatarUrl = meetAvatarUrl(row.speaker_avatar_url);
     rows.set(id, { ...row, segment_id: id, text: row.canonical_text ?? row.text,
       speaker: typeof row.speaker === 'string' ? row.speaker : '', completed: row.completed !== false,
+      speaker_avatar_url: avatarUrl,
       start_time: row.start, end_time: row.end,
       absolute_start_time: absolute(row.absolute_start_time, row.start),
       absolute_end_time: absolute(row.absolute_end_time, row.end ?? row.start) });
@@ -269,7 +272,12 @@ export async function readBotSpeakerLinks(config: BotConnection, meetingId: numb
         || typeof row.speaker_id !== 'string' || !row.speaker_id || row.speaker_id.length > 128
         || typeof row.participant_id !== 'string' || !row.participant_id || row.participant_id.length > 512
         || !Number.isSafeInteger(row.revision) || row.revision < 1) continue;
-    links.set(row.speaker_id, { participantId: row.participant_id, revision: row.revision });
+    const avatarUrl = meetAvatarUrl(row.avatar_url);
+    links.set(row.speaker_id, {
+      participantId: row.participant_id,
+      revision: row.revision,
+      ...(avatarUrl ? { avatarUrl } : {}),
+    });
   }
   return links;
 }

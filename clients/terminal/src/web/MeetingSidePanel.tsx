@@ -9,7 +9,7 @@
  *     bilingual VI/EN/Song ngữ translation, source citations, and audio sync. */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
-import { WebAvatar, resolveUserAvatarImage } from "./Avatar";
+import { WebAvatar, resolveSpeakerAvatarImage, validGoogleAvatarUrl } from "./Avatar";
 import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
@@ -290,6 +290,8 @@ type SegmentTimelineItem = {
   memberIds: string[];
   memberIdsJson: string;
   speaker: string;
+  speakerId?: string;
+  speakerAvatarUrl?: string;
   time: string;
   wallTime?: string;
   audioStartSec?: number;
@@ -1636,6 +1638,16 @@ export function MeetingSidePanel({
     return projectTranslationGroups(lines, enGroups);
   }, [lines, language, smartFilterLines, translationSnapshot?.groups, translationSnapshot?.target_language]);
 
+  const avatarBySpeakerId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const line of lines) {
+      if (!line.speakerId || line.speakerStatus === "unknown") continue;
+      const valid = validGoogleAvatarUrl(line.speakerAvatarUrl);
+      if (valid) map.set(line.speakerId, valid);
+    }
+    return map;
+  }, [lines]);
+
   // Interleave transcript turns and Voice Agent TTS ("TINA Agent") replies chronologically
   const timelineItems = useMemo<TimelineItem[]>(() => {
     const needle = transcriptQuery.trim().toLowerCase();
@@ -1728,6 +1740,8 @@ export function MeetingSidePanel({
             memberIds,
             memberIdsJson: JSON.stringify(memberIds),
             speaker: seg.speaker || "Speaker",
+            speakerId: seg.speakerId,
+            speakerAvatarUrl: seg.speakerStatus === "unknown" ? undefined : seg.speakerAvatarUrl,
             time: displayTime,
             wallTime: wallTime || undefined,
             audioStartSec,
@@ -3153,7 +3167,11 @@ export function MeetingSidePanel({
                     <TranscriptSegmentRow
                       key={item.key}
                       item={item}
-                      speakerAvatarImage={resolveUserAvatarImage(item.speaker, currentUser)}
+                      speakerAvatarImage={resolveSpeakerAvatarImage(
+                        item.speakerAvatarUrl ?? (item.speakerId ? avatarBySpeakerId.get(item.speakerId) : undefined),
+                        item.speaker,
+                        currentUser,
+                      )}
                       isActive={isActive}
                       isJumped={jumpedSegmentKey === item.key}
                       isAudioPlaying={isAudioPlaying}

@@ -37,6 +37,11 @@ export interface GmeetSpeakersOptions {
    *  (the data-self-name marker can render late). Lets the channel binder pin a sticky
    *  self name it refuses to bind to any remote channel — the leak-proof backstop. */
   onSelf?: (name: string) => void;
+  /** Reported when the observed map of remote Google Meet participant avatars changes.
+   *  Keys are raw `data-participant-id` values; values are strictly validated `lh*.googleusercontent.com` URLs. */
+  onAvatars?: (avatars: Record<string, string>) => void;
+  /** Minimum interval (ms) between avatar DOM scans. Default 2000. */
+  avatarPollMs?: number;
   /** Log sink (defaults to console.log). */
   log?: (msg: string) => void;
   /** Poll interval (ms). Default 250. */
@@ -89,6 +94,8 @@ export interface GmeetSpeakers {
   soleRemoteSpeaker(): { name: string; participantId?: string } | undefined;
   /** A unique observed participant for this display label; ambiguity stays unresolved. */
   participantForName(name: string): string | undefined;
+  /** Snapshot of validated Google Meet avatar URLs keyed by `data-participant-id`. */
+  getAvatars(): Record<string, string>;
   /** One-shot structural dump of the live Meet DOM — for designing a robust,
    *  non-obfuscated speaking/naming signal. Read-only; no side effects. */
   probeDom(): GmeetDomProbe;
@@ -128,10 +135,31 @@ const JUNK_NAME = /^Google Participant \(|spaces\/|devices\//;
 const JUNK_PHRASES = ['let participants', 'send messages', 'turn on captions'];
 const EFFECTS_TILE = /visual_effects|backgrounds and effects/i;
 const PRESENTING_SUFFIX = /\s*(?:\((?:presenting|presentation|đang trình bày)\)|(?:is presenting|đang trình bày))\s*$/i;
+const GOOGLE_AVATAR_HOST = /^lh\d+\.googleusercontent\.com$/;
+const GOOGLE_AVATAR_SIZE_SUFFIX = /=(?:s\d+|w\d+-h\d+)(?:-[a-z0-9]+)*(?=\?|$)/i;
+const MAX_AVATAR_ENTRIES = 500;
+
+/** Strictly allow only public Google avatar URLs over HTTPS without credentials or ports. */
+export function validGmeetAvatarUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port
+        && GOOGLE_AVATAR_HOST.test(url.hostname)) {
+      return url.href;
+    }
+  } catch { /* invalid URL */ }
+  return undefined;
+}
+
+function avatarBaseUrl(url: string): string {
+  return url.replace(GOOGLE_AVATAR_SIZE_SUFFIX, '');
+}
 
 export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeakers {
   const pollMs = opts.pollMs ?? 250;  // responsive: track the visible active-speaker glow closely
   const lingerMs = opts.lingerMs ?? 600;
+  const avatarPollMs = opts.avatarPollMs ?? 2000;
   const now = opts.now ?? (() => Date.now());
 
   const knownClassHits: Record<string, number> = {};
@@ -143,6 +171,9 @@ export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeak
   const selfNamesLower = new Set<string>();
   if (opts.selfName?.trim()) selfNamesLower.add(opts.selfName.trim().toLowerCase());
   let lastSingleGlow: { name: string; participantId?: string; ts: number } | null = null;
+  const avatarCache = new Map<string, string>();
+  let lastAvatarScanMs = -Infinity;
+  let lastAvatarDigest = '';
 
   // ── DOM reading ─────────────────────────────────────────────────
 
@@ -276,6 +307,83 @@ export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeak
     return [...byId.values()];
   }
 
+  function scanAvatars(): Record<string, string> {
+    const visibleById = new Map<string, string>();
+    const visibleAmbiguous = new Set<string>();
+    const hiddenById = new Map<string, string>();
+    const hiddenAmbiguous = new Set<string>();
+    const seenTiles = new Set<HTMLElement>();
+    const selfIds = selfParticipantIds();
+
+    const recordCandidate = (
+      bucket: Map<string, string>,
+      ambiguous: Set<string>,
+      id: string,
+      url: string,
+    ) => {
+      if (ambiguous.has(id)) return;
+      const existing = bucket.get(id);
+      if (existing && existing !== url) {
+        if (avatarBaseUrl(existing) === avatarBaseUrl(url)) return;
+        bucket.delete(id);
+        ambiguous.add(id);
+      } else if (!existing) {
+        bucket.set(id, url);
+      }
+    };
+
+    for (const sel of PARTICIPANT_SELECTORS) {
+      document.querySelectorAll(sel).forEach(node => {
+        const el = node as HTMLElement;
+        if (seenTiles.has(el)) return;
+        seenTiles.add(el);
+        const id = el.getAttribute('data-participant-id') || '';
+        if (!id || id.length > 512) return;
+        const { name } = readTileName(el);
+        if (isSelf(el, id, selfIds, name) || isEffectsTile(el)) return;
+        el.querySelectorAll('img').forEach(imgNode => {
+          const img = imgNode as HTMLImageElement;
+          const closestTile = typeof img.closest === 'function' ? img.closest('[data-participant-id]') : el;
+          if (closestTile && closestTile !== el) return;
+          const rawSrc = img.currentSrc || img.src || img.getAttribute?.('src') || '';
+          const url = validGmeetAvatarUrl(rawSrc);
+          if (!url) return;
+          const visible = typeof img.getClientRects === 'function' ? img.getClientRects().length > 0 : true;
+          if (visible) recordCandidate(visibleById, visibleAmbiguous, id, url);
+          else recordCandidate(hiddenById, hiddenAmbiguous, id, url);
+        });
+      });
+    }
+
+    const observedIds = new Set<string>([
+      ...visibleById.keys(),
+      ...visibleAmbiguous,
+      ...hiddenById.keys(),
+      ...hiddenAmbiguous,
+    ]);
+    for (const id of observedIds) {
+      if (visibleAmbiguous.has(id)) {
+        avatarCache.delete(id);
+      } else if (visibleById.has(id)) {
+        avatarCache.delete(id);
+        avatarCache.set(id, visibleById.get(id)!);
+      } else if (hiddenAmbiguous.has(id)) {
+        avatarCache.delete(id);
+      } else if (hiddenById.has(id)) {
+        avatarCache.delete(id);
+        avatarCache.set(id, hiddenById.get(id)!);
+      }
+    }
+    while (avatarCache.size > MAX_AVATAR_ENTRIES) {
+      const oldest = avatarCache.keys().next().value;
+      if (oldest === undefined) break;
+      avatarCache.delete(oldest);
+    }
+    const out: Record<string, string> = {};
+    for (const [id, url] of avatarCache) out[id] = url;
+    return out;
+  }
+
   // ── Main loop: emit start/stop HINTS on edge changes ─────────────
 
   let observedTiles: GmeetTileInfo[] = [];
@@ -353,6 +461,20 @@ export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeak
         try { opts.onSpeaking?.(name, true); } catch { /* consumer error */ }
       }
     }
+
+    if (opts.onAvatars) {
+      const ts = now();
+      if (ts - lastAvatarScanMs >= avatarPollMs) {
+        lastAvatarScanMs = ts;
+        const snapshot = scanAvatars();
+        const entries = Object.entries(snapshot).sort((a, b) => a[0].localeCompare(b[0]));
+        const digest = entries.length ? JSON.stringify(entries) : '';
+        if (digest && digest !== lastAvatarDigest) {
+          lastAvatarDigest = digest;
+          try { opts.onAvatars(snapshot); } catch { /* consumer error */ }
+        }
+      }
+    }
   }, pollMs);
 
   return {
@@ -385,6 +507,9 @@ export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeak
     },
     participantForName(name): string | undefined {
       return resolveParticipantId(observedTiles, name);
+    },
+    getAvatars(): Record<string, string> {
+      return scanAvatars();
     },
     probeDom(): GmeetDomProbe {
       // The captured elements are <audio> AND <video> with audio tracks (same set

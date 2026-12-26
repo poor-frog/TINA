@@ -26,5 +26,17 @@ it('speaker revisions invalidate the snapshot on a separate identity key',()=>{
   const previous={lines:[line],notes:[]};
   const next={lines:[{...line,speaker:'New name',speakerRevision:5,text:'stale',revision:0}],notes:[]};
   expect(mergeDurableRevisions(previous,next).lines[0]).toMatchObject({text:'corrected',revision:2,speaker:'New name',speakerRevision:5});
+
+  const avatar = 'https://lh3.googleusercontent.com/a/speaker=s96-c';
+  const withAvatar = mergeDurableRevisions(
+    { lines: [{ ...line, speakerAvatarUrl: avatar }], notes: [] },
+    { lines: [{ ...line, speaker: 'New name', speakerStatus: 'confirmed', speakerRevision: 5 }], notes: [] },
+  );
+  expect(withAvatar.lines[0].speakerAvatarUrl).toBe(avatar);
+  const clearedToUnknown = mergeDurableRevisions(
+    { lines: [{ ...line, speakerAvatarUrl: avatar }], notes: [] },
+    { lines: [{ ...line, speaker: 'Unknown speaker', speakerStatus: 'unknown', speakerRevision: 5 }], notes: [] },
+  );
+  expect(clearedToUnknown.lines[0].speakerAvatarUrl).toBeUndefined();
 });
 
