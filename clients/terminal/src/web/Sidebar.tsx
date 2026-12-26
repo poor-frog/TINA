@@ -421,12 +421,12 @@ export function WebSidebar({
               className={`tina-web-nav-row ${hasKnowledgeWs ? "has-toggle" : ""}`}
               data-expanded={knowledgeExpanded && !isCollapsed ? "true" : undefined}
             >
-              {navBtn("knowledge", "bookOpen", "Knowledge", { inPrimary: true })}
+              {navBtn("knowledge", "memory", "Memory", { inPrimary: true })}
               {hasKnowledgeWs && !isCollapsed && (
                 <button
                   type="button"
                   className="u417-lb tina-web-nav-chevron"
-                  aria-label={knowledgeExpanded ? "Collapse Knowledge workspaces" : "Expand Knowledge workspaces"}
+                  aria-label={knowledgeExpanded ? "Collapse Memory workspaces" : "Expand Memory workspaces"}
                   aria-expanded={knowledgeExpanded}
                   aria-controls="tina-sidebar-knowledge-ws"
                   title={knowledgeExpanded ? "Collapse workspaces" : "Expand workspaces"}
@@ -446,7 +446,7 @@ export function WebSidebar({
                 className="tina-web-nav-sublist"
                 data-testid="sidebar-knowledge-sublist"
                 role="group"
-                aria-label="Knowledge workspaces"
+                aria-label="Memory workspaces"
               >
                 {inlineWorkspaces.map((ws) => {
                   const displayName = formatWorkspaceDisplay(ws.label);
@@ -497,7 +497,7 @@ export function WebSidebar({
           className="tina-web-rail-popover"
           data-testid="sidebar-knowledge-popover"
           role="menu"
-          aria-label="Knowledge workspaces"
+          aria-label="Memory workspaces"
           style={{ top: `${railMenuPos.top}px`, left: `${railMenuPos.left}px` }}
           onKeyDown={(e) => {
             const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
@@ -516,7 +516,7 @@ export function WebSidebar({
           }}
         >
           <div className="tina-web-rail-popover-head">
-            <span>Knowledge</span>
+            <span>Memory</span>
             <span className="tina-web-rail-popover-count">{knowledgeWorkspaces.length}</span>
           </div>
           <div className="tina-web-rail-popover-list">

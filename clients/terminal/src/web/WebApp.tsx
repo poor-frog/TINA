@@ -98,7 +98,7 @@ const VIEW_TITLES: Record<WebNavView, string> = {
   ask: "Ask Tina",
   meetings: "Meetings",
   meeting: "Meeting",
-  knowledge: "Knowledge",
+  knowledge: "Memory",
   tasks: "Tasks",
   routines: "Routines",
   settings: "Settings",

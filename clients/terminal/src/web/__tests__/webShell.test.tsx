@@ -1702,7 +1702,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     };
 
     // Clicking each two-pane nav destination auto-collapses the sidebar, and manual expand still works
-    for (const label of ["Ask Tina", "Meetings", "Knowledge", "Settings"] as const) {
+    for (const label of ["Ask Tina", "Meetings", "Memory", "Settings"] as const) {
       if (label === "Settings") openSettingsFromAccount();
       else fireEvent.click(screen.getByRole("button", { name: label }));
       expect(sidebar().classList.contains("collapsed")).toBe(true);
@@ -2471,7 +2471,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(JSON.parse(sessionStorage.getItem(INFLIGHT_ASK_TURN_KEY) || "{}").turnId).toBe("turn-bg-1");
 
     // Switch away to Knowledge and Meetings while Tina is still replying
-    fireEvent.click(screen.getByRole("button", { name: "Knowledge" }));
+    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
     expect(capturedOpts?.signal?.aborted).toBe(false);
     expect(await screen.findByRole("status", { name: "Tina is replying in the background" })).toBeTruthy();
 
@@ -2662,7 +2662,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(firstOpts?.signal?.aborted).toBe(false);
 
     // Switch away to Knowledge while still streaming -> unmounts MeetingDetailView, preserving sessionStorage in-flight turn
-    fireEvent.click(screen.getByRole("button", { name: "Knowledge" }));
+    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
     resolveFirst();
     expect(sessionStorage.getItem("tina.ask.scopedInflight.v1.meeting:102")).toContain("turn-m102-1");
 
@@ -2736,7 +2736,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
       return { sawVisibleOutput: true, terminal: true, aborted: false };
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Knowledge" }));
+    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
 
     await waitFor(() => {
       expect(resumedOpts?.turnId).toBe("turn-kb-7");
@@ -2974,7 +2974,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     mockEnvironment({ admin: false });
     render(<WebShell />);
 
-    const expandBtn = await screen.findByRole("button", { name: "Expand Knowledge workspaces" });
+    const expandBtn = await screen.findByRole("button", { name: "Expand Memory workspaces" });
     fireEvent.click(expandBtn);
     expect(window.localStorage.getItem("tina.sidebar.knowledgeExpanded")).toBe("1");
 
@@ -2997,7 +2997,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(sidebar.classList.contains("collapsed")).toBe(true);
     expect(screen.queryByTestId("sidebar-knowledge-sublist")).toBeNull();
 
-    const knowledgeNav = screen.getByRole("button", { name: "Knowledge" });
+    const knowledgeNav = screen.getByRole("button", { name: "Memory" });
     fireEvent.mouseEnter(knowledgeNav.parentElement!);
     expect(screen.queryByTestId("sidebar-knowledge-popover")).toBeNull();
     knowledgeNav.focus();
